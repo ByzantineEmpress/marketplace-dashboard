@@ -539,7 +539,7 @@ async def google_dev_picker(request: Request):
 @page_router.post("/auth/google/dev-login")
 async def google_dev_login(request: Request):
     """Simulate Google OAuth callback for local development."""
-    if not config.GOOGLE_DEV_MODE:
+    if not config.GOOGLE_DEV_MODE or config.REQUIRE_HTTPS:
         raise HTTPException(status_code=403, detail="Google dev mode is disabled")
     form = await request.form()
     email = (form.get("email") or "").strip().lower()
@@ -611,7 +611,7 @@ async def google_login_callback(request: Request):
         return fail(f"Google returned an error: {error}")
     if not code:
         return fail("No authorisation code received from Google")
-    if not state_cookie or state != state_cookie:
+    if not state_cookie or not secrets.compare_digest(state, state_cookie):
         return fail("Security state mismatch — please try signing in again")
 
     # 1. Exchange the one-time code for an access token.
@@ -664,8 +664,6 @@ async def google_login_callback(request: Request):
     # 3. Success: find-or-create the user, make sure they're in the
     # shared (default) team, then issue a database-stored session —
     # exactly like the password login does.
-    import secrets
-
     token = secrets.token_urlsafe(48)  # exactly 64 chars — matches require_auth()
     name = info.get("name") or email
 
@@ -918,35 +916,59 @@ def _rate_prune() -> int:
         session.close()
 
 
+def _is_trusted_proxy(peer_host: str) -> bool:
+    """Return True if ``peer_host`` is allowed to supply forwarding headers."""
+    import ipaddress
+
+    if not peer_host:
+        return False
+    # Starlette TestClient uses "testclient" as client.host when REQUIRE_HTTPS is off.
+    if peer_host == "testclient" and not config.REQUIRE_HTTPS:
+        return True
+    trusted = config.TRUSTED_PROXY_IPS or []
+    for entry in trusted:
+        entry_s = str(entry).strip()
+        if not entry_s:
+            continue
+        if peer_host == entry_s:
+            return True
+        try:
+            net = ipaddress.ip_network(entry_s, strict=False)
+            if ipaddress.ip_address(peer_host) in net:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def client_ip(request: Request) -> str:
-    """Best available client address, honouring the reverse proxy.
+    """Best available client address, honouring forwarding headers ONLY when
+    the direct TCP peer is in ``TRUSTED_PROXY_IPS``.
 
-    Behind Cloudflare every request arrives from the same edge IP, so raw
-    ``request.client.host`` would put *all* visitors in one rate-limit bucket
-    — the IP limits would throttle everyone together and an attacker could
-    exhaust them for everybody.
-
-    ``CF-Connecting-IP`` is preferred because Cloudflare sets it to the true
-    caller and overwrites anything the client sent. ``X-Forwarded-For`` is the
-    fallback for other proxies; only its first (left-most) entry is trusted,
-    since the rest are client-supplied and trivially spoofed.
-
-    Spoofing is only possible if a request reaches the origin *without* going
-    through the proxy, which is why the origin should be firewalled to your
-    proxy's addresses.
+    Prevents rate-limit bypass via forged ``CF-Connecting-IP`` or
+    ``X-Forwarded-For`` headers if anything reaches the origin directly.
     """
+    peer = request.client.host if request.client else "unknown"
+    if not _is_trusted_proxy(peer):
+        return peer
+
     cf_ip = request.headers.get("cf-connecting-ip", "").strip()
     if cf_ip:
         return cf_ip
     forwarded = request.headers.get("x-forwarded-for", "")
     if forwarded:
-        first = forwarded.split(",")[0].strip()
-        if first:
-            return first
+        # Walk right-to-left skipping trusted proxies to find the first
+        # untrusted hop (prevents client-prepended spoofed entries).
+        hops = [h.strip() for h in forwarded.split(",") if h.strip()]
+        for hop in reversed(hops):
+            if not _is_trusted_proxy(hop):
+                return hop
+        if hops:
+            return hops[0]
     real_ip = request.headers.get("x-real-ip", "").strip()
     if real_ip:
         return real_ip
-    return request.client.host if request.client else "unknown"
+    return peer
 
 
 # Free-text limits for a join request description.
@@ -1021,11 +1043,17 @@ def _authenticate_credentials(db, username: str, password: str):
         .first()
     )
     if candidate is None:
-        # Spend roughly the same time as a real check so the response does not
-        # reveal whether the address exists.
-        verify_password(password, "$2b$12$" + "." * 53)
+        # Spend roughly the same time as a real Argon2id check so the response
+        # does not reveal whether the address exists.
+        verify_password(
+            password,
+            "$argon2id$v=19$m=65536,t=3,p=4$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        )
         return None
     if verify_password(password, candidate.password_hash or ""):
+        from src.auth_passwords import hash_password, needs_rehash
+        if needs_rehash(candidate.password_hash or ""):
+            candidate.password_hash = hash_password(password)
         return candidate
     return None
 
@@ -1054,12 +1082,20 @@ async def login(request: Request):
 
     username = str(body.get("username", "")).strip()
     password = str(body.get("password", ""))
+    acct_bucket = f"acct:{username.lower()}" if username else ""
+
+    if acct_bucket and _is_rate_limited(acct_bucket):
+        if not is_json:
+            return RedirectResponse(url="/login?error=Too+many+failed+attempts.+Please+wait+60+seconds", status_code=303)
+        return JSONResponse(status_code=429, content={"ok": False, "error": "Too many failed login attempts. Please wait 60 seconds."})
 
     db = SessionLocal()
     try:
         user = _authenticate_credentials(db, username, password)
         if user is None:
             _record_failed_attempt(peer_ip)
+            if acct_bucket:
+                _record_failed_attempt(acct_bucket)
             if not is_json:
                 # Deliberately generic about *which* part was wrong (that would
                 # leak whether an address is registered), but point at the two
@@ -1072,7 +1108,11 @@ async def login(request: Request):
                 )
             return JSONResponse(status_code=401, content={"ok": False, "error": "Invalid credentials"})
 
-        LOGIN_ATTEMPTS.pop(peer_ip, None)
+        # Only clear the per-account bucket on success — never clear the IP
+        # bucket, otherwise an attacker can reset their IP throttle by logging
+        # into their own account between victim guesses.
+        if acct_bucket:
+            LOGIN_ATTEMPTS.pop(acct_bucket, None)
         token = secrets.token_urlsafe(48)  # exactly 64 chars — matches require_auth()
 
         # The bootstrap admin signs in with a username, not an email, and must
@@ -1098,7 +1138,8 @@ async def login(request: Request):
                 else "/dashboard"
             )
         else:
-            dest = _resolve_signin_destination(db, user, "")
+            dest = _resolve_signin_destination(
+                db, user, request.cookies.get("pending_invite", ""))
 
         db.add(AuthSession(
             token=_sessions.hash_token(token),
@@ -1112,7 +1153,7 @@ async def login(request: Request):
     response = (
         RedirectResponse(url=dest, status_code=303)
         if not is_json
-        else JSONResponse(content={"ok": True, "token": token})
+        else JSONResponse(content={"ok": True})
     )
     # SameSite=lax (not strict): the cookie is set on a response to a
     # navigation that may have arrived cross-site, and strict would withhold
@@ -1427,7 +1468,7 @@ async def oauth_callback(platform: str, request: Request):
         expected_state = request.cookies.get(oauth_pkce.STATE_COOKIE, "")
         verifier = request.cookies.get(oauth_pkce.VERIFIER_COOKIE, "")
 
-        if not state or not expected_state or state != expected_state:
+        if not state or not expected_state or not secrets.compare_digest(state, expected_state):
             # A mismatch means the callback did not come from a flow this server
             # started. Refuse rather than exchange an unverified code.
             result = {
@@ -1463,7 +1504,8 @@ async def oauth_callback(platform: str, request: Request):
         # failed reconnect is otherwise undiagnosable after the fact: the message
         # lives only in the page the user happened to be looking at. No tokens or
         # secrets are included — this is the error string only.
-        print(f"[oauth] {platform} callback failed: {result.get('error')}", flush=True)
+        safe_err = str(result.get("error") or "").replace("\r", " ").replace("\n", " ")[:300]
+        print(f"[oauth] {platform} callback failed: {safe_err}", flush=True)
 
     response = templates.TemplateResponse(
         request=request,
@@ -1519,17 +1561,26 @@ async def ebay_account_deletion_verify(request: Request):
 async def ebay_account_deletion_notification(request: Request):
     """Receive and acknowledge an account-deletion notification.
 
-    eBay requires the callback to answer immediately with a 2xx, otherwise it
-    retries. The payload is recorded for audit and, on a best-effort match,
-    stored eBay connections naming this person are disconnected and their tokens
-    cleared.
+    Verifies eBay's ``X-EBAY-SIGNATURE`` ECDSA header over the exact raw body
+    before taking any destructive action (returning 412 Precondition Failed on
+    missing or invalid signatures, per eBay's Notification API spec).
     """
+    import json as _json
     from src import ebay_notifications
     from src.database import SessionLocal
     from src.models import EbayAccountDeletion
 
+    raw_body = await request.body()
+    if config.EBAY_VERIFY_SIGNATURE:
+        sig_header = request.headers.get("x-ebay-signature", "")
+        if not ebay_notifications.verify_signature(raw_body, sig_header):
+            return JSONResponse(
+                status_code=412,
+                content={"error": "Invalid or missing X-EBAY-SIGNATURE"},
+            )
+
     try:
-        payload = await request.json()
+        payload = _json.loads(raw_body.decode("utf-8"))
     except Exception:
         # Malformed body: still acknowledge so eBay stops retrying. Nothing to
         # action, so nothing is recorded.
@@ -1582,7 +1633,10 @@ async def logout(request: Request):
         finally:
             db.close()
     response = JSONResponse(content={"ok": True})
-    response.delete_cookie(key="auth_token", httponly=True)
+    response.delete_cookie(
+        key="auth_token", httponly=True,
+        secure=config.REQUIRE_HTTPS, samesite="lax",
+    )
     return response
 
 @api_router.delete("/account")
@@ -1608,7 +1662,10 @@ async def delete_own_account(request: Request, db: Session = Depends(get_db),
         )
 
     response = JSONResponse(content={"ok": True, "deleted": summary})
-    response.delete_cookie(key="auth_token", httponly=True)
+    response.delete_cookie(
+        key="auth_token", httponly=True,
+        secure=config.REQUIRE_HTTPS, samesite="lax",
+    )
     return response
 
 # -- Settings (saved from the Admin page so no one has to edit .env) --
@@ -1732,7 +1789,11 @@ async def get_settings(_admin: dict = Depends(check_admin)):
 @api_router.post("/settings")
 async def update_settings(body: dict, _admin: dict = Depends(check_admin)):
     """Update settings from the Admin page and persist them to .env (admin only)."""
+    from src.net_security import validate_outbound_url
+
     updated = []
+    mail_url_changed = False
+    mail_key_supplied = False
     for key, value in body.items():
         if key not in SETTINGS_KEYS:
             continue  # ignore unknown keys (forward-compatible)
@@ -1741,6 +1802,8 @@ async def update_settings(body: dict, _admin: dict = Depends(check_admin)):
             val_str = str(value).strip()
             if not val_str or "••" in val_str or "****" in val_str:
                 continue
+            if key == "MAIL_API_KEY":
+                mail_key_supplied = True
 
         existing = getattr(config, key)
         if isinstance(existing, bool):
@@ -1751,9 +1814,23 @@ async def update_settings(body: dict, _admin: dict = Depends(check_admin)):
             except (TypeError, ValueError):
                 continue
         elif isinstance(existing, list):
-            value = [v.strip() for v in str(value).split(",") if v.strip()]
+            raw_str = str(value)
+            if any(ch in raw_str for ch in ("\r", "\n", "\x00")):
+                return JSONResponse(status_code=400, content={"ok": False, "error": f"Invalid characters in {key}"})
+            value = [v.strip() for v in raw_str.split(",") if v.strip()]
         else:
             value = str(value).strip()
+            if any(ch in value for ch in ("\r", "\n", "\x00")):
+                return JSONResponse(status_code=400, content={"ok": False, "error": f"Invalid characters in {key}"})
+
+        if key in ("MAIL_API_URL", "S3_ENDPOINT_URL") and value:
+            try:
+                validate_outbound_url(value, allow_http=not config.REQUIRE_HTTPS, allow_private=not config.REQUIRE_HTTPS)
+            except ValueError as exc:
+                return JSONResponse(status_code=400, content={"ok": False, "error": f"Invalid {key}: {exc}"})
+            if key == "MAIL_API_URL" and value != getattr(config, "MAIL_API_URL", ""):
+                mail_url_changed = True
+
         setattr(config, key, value)
         if key == "EBAY_CLIENT_ID": config.EBUY_CLIENT_ID = value
         elif key == "EBAY_CLIENT_SECRET": config.EBUY_CLIENT_SECRET = value
@@ -1761,8 +1838,18 @@ async def update_settings(body: dict, _admin: dict = Depends(check_admin)):
         elif key == "ETSY_API_SECRET": config.ESY_API_SECRET = value
         updated.append(key)
 
+    # Prevent exfiltrating an existing MAIL_API_KEY by pointing MAIL_API_URL at
+    # an attacker-controlled server without supplying a new key.
+    if mail_url_changed and not mail_key_supplied:
+        config.MAIL_API_KEY = ""
+        if "MAIL_API_KEY" not in updated:
+            updated.append("MAIL_API_KEY")
+
     if updated:
-        persist_env({k: getattr(config, k) for k in updated})
+        try:
+            persist_env({k: getattr(config, k) for k in updated})
+        except ValueError as exc:
+            return JSONResponse(status_code=400, content={"ok": False, "error": str(exc)})
 
     return {"ok": True, "updated": updated}
 
@@ -1977,6 +2064,9 @@ async def get_listings(
     """
     from sqlalchemy import or_
 
+    page = max(1, int(page or 1))
+    page_size = max(1, min(200, int(page_size or 50)))
+
     query = db.query(Listing)
 
     # Team scoping: strictly isolated to caller's verified teams.
@@ -2030,10 +2120,13 @@ async def get_listings(
             Listing.cost_is_free.isnot(True),
         )
 
-    # Full-text search on title (LIKE with wildcards — SQLAlchemy escapes)
+    # Full-text search on title (escape LIKE wildcards so %/_ match literally)
     if search:
-        like_pattern = f"%{search}%"
-        query = query.filter(Listing.title.ilike(like_pattern))
+        escaped_search = (
+            search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        like_pattern = f"%{escaped_search}%"
+        query = query.filter(Listing.title.ilike(like_pattern, escape="\\"))
 
     # Sort. Restricted to something that is actually a sortable column: the
     # previous version passed any attribute name straight to .asc(), so
@@ -2063,7 +2156,10 @@ async def get_listings(
     group_ids = {l.group_id for l in listings if l.group_id}
     group_summaries = {}
     if group_ids:
-        group_summaries = {gid: _serialise_group(db, gid) for gid in group_ids}
+        group_summaries = {
+            gid: _serialise_group(db, gid, allowed_team_ids=user_team_ids)
+            for gid in group_ids
+        }
 
     items = []
     # Fee rates observed on this account's own completed sales, applied to the
@@ -2122,7 +2218,9 @@ async def get_stats(team: str = None, days: str = None, db: Session = Depends(ge
     days_int = None
     if days and str(days).lower() not in ("all", "0", "none", ""):
         try:
-            days_int = int(days)
+            parsed_days = int(days)
+            if parsed_days > 0:
+                days_int = min(parsed_days, 3650)
         except (TypeError, ValueError):
             days_int = None
 
@@ -2141,25 +2239,21 @@ async def get_stats(team: str = None, days: str = None, db: Session = Depends(ge
         total_scope = scope
         written_off_scope = and_(scope, Listing.status == "written_off")
 
-    # Group-aware dedup: a group is ONE unit, not one per channel. Compute the
-    # set of member rows to EXCLUDE from sums/counts so each group is counted
-    # once. The representative (lowest id) is kept.
-    grouped_member_ids = {
-        l.id
-        for l in db.query(Listing.id).filter(Listing.group_id.isnot(None)).all()
-    }
+    # Group-aware dedup scoped strictly to the caller's visible listings
+    # (prevents cross-tenant stat corruption and global table scans).
+    grouped_rows = (
+        db.query(Listing.id, Listing.group_id)
+        .filter(scope, Listing.group_id.isnot(None))
+        .order_by(Listing.id)
+        .all()
+    )
+    grouped_member_ids = {row[0] for row in grouped_rows}
     representative_ids = set()
-    if grouped_member_ids:
-        for (gid,) in db.query(Listing.group_id).filter(
-                Listing.group_id.isnot(None)).distinct().all():
-            rep = (
-                db.query(Listing.id)
-                .filter(Listing.group_id == gid)
-                .order_by(Listing.id)
-                .first()
-            )
-            if rep:
-                representative_ids.add(rep[0])
+    seen_groups = set()
+    for lid, gid in grouped_rows:
+        if gid not in seen_groups:
+            seen_groups.add(gid)
+            representative_ids.add(lid)
     duplicate_group_ids = grouped_member_ids - representative_ids
 
     def _dedup(scope):
@@ -2692,8 +2786,14 @@ async def books_lookup(isbn: str = "", db: Session = Depends(get_db),
         urls = books_mod.search_urls(meta, "EBAY_CA")
 
         market = {"available": 0, "average_asking": None, "error": None}
-        account = (db.query(MarketplaceAccount)
-                   .filter(MarketplaceAccount.platform == "ebay").first())
+        account = (
+            db.query(MarketplaceAccount)
+            .filter(
+                MarketplaceAccount.platform == "ebay",
+                MarketplaceAccount.user_id == user["id"],
+            )
+            .first()
+        )
         if account:
             credentials = user_credentials(db, account.user_id, "ebay")
             adapter = get_adapter("ebay")
@@ -2757,8 +2857,14 @@ async def books_publish(body: dict, db: Session = Depends(get_db),
                             content={"ok": False,
                                      "error": "A price above zero is required."})
 
-    account = (db.query(MarketplaceAccount)
-               .filter(MarketplaceAccount.platform == "ebay").first())
+    account = (
+        db.query(MarketplaceAccount)
+        .filter(
+            MarketplaceAccount.platform == "ebay",
+            MarketplaceAccount.user_id == user["id"],
+        )
+        .first()
+    )
     if not account:
         return JSONResponse(status_code=400,
                             content={"ok": False, "error": "eBay is not connected."})
@@ -2829,8 +2935,14 @@ async def books_draft(body: dict, db: Session = Depends(get_db),
                             content={"ok": False,
                                      "error": "A price above zero is required."})
 
-    account = (db.query(MarketplaceAccount)
-               .filter(MarketplaceAccount.platform == "ebay").first())
+    account = (
+        db.query(MarketplaceAccount)
+        .filter(
+            MarketplaceAccount.platform == "ebay",
+            MarketplaceAccount.user_id == user["id"],
+        )
+        .first()
+    )
     if not account:
         return JSONResponse(status_code=400,
                             content={"ok": False, "error": "eBay is not connected."})
@@ -2855,8 +2967,14 @@ async def books_drafts(db: Session = Depends(get_db),
     from src.marketplace_sync import user_credentials
     from src.models import MarketplaceAccount
 
-    account = (db.query(MarketplaceAccount)
-               .filter(MarketplaceAccount.platform == "ebay").first())
+    account = (
+        db.query(MarketplaceAccount)
+        .filter(
+            MarketplaceAccount.platform == "ebay",
+            MarketplaceAccount.user_id == _user["id"],
+        )
+        .first()
+    )
     if not account:
         return {"ok": False, "error": "eBay is not connected.", "drafts": []}
 
@@ -2900,8 +3018,14 @@ async def books_draft_publish(offer_id: str, body: dict = None,
                      "error": "Not confirmed. Publishing creates a live eBay "
                               "listing that buyers can purchase."})
 
-    account = (db.query(MarketplaceAccount)
-               .filter(MarketplaceAccount.platform == "ebay").first())
+    account = (
+        db.query(MarketplaceAccount)
+        .filter(
+            MarketplaceAccount.platform == "ebay",
+            MarketplaceAccount.user_id == _user["id"],
+        )
+        .first()
+    )
     if not account:
         return JSONResponse(status_code=400,
                             content={"ok": False, "error": "eBay is not connected."})
@@ -2934,8 +3058,14 @@ async def books_draft_delete(offer_id: str, sku: str = "",
     from src.marketplace_sync import user_credentials
     from src.models import MarketplaceAccount
 
-    account = (db.query(MarketplaceAccount)
-               .filter(MarketplaceAccount.platform == "ebay").first())
+    account = (
+        db.query(MarketplaceAccount)
+        .filter(
+            MarketplaceAccount.platform == "ebay",
+            MarketplaceAccount.user_id == _user["id"],
+        )
+        .first()
+    )
     if not account:
         return JSONResponse(status_code=400,
                             content={"ok": False, "error": "eBay is not connected."})
@@ -2966,8 +3096,14 @@ async def books_draft_detail(offer_id: str, db: Session = Depends(get_db),
     from src.marketplace_sync import user_credentials
     from src.models import MarketplaceAccount
 
-    account = (db.query(MarketplaceAccount)
-               .filter(MarketplaceAccount.platform == "ebay").first())
+    account = (
+        db.query(MarketplaceAccount)
+        .filter(
+            MarketplaceAccount.platform == "ebay",
+            MarketplaceAccount.user_id == _user["id"],
+        )
+        .first()
+    )
     if not account:
         return JSONResponse(status_code=400,
                             content={"ok": False, "error": "eBay is not connected."})
@@ -3015,8 +3151,14 @@ async def books_draft_update(offer_id: str, body: dict,
                                 content={"ok": False,
                                          "error": "A price above zero is required."})
 
-    account = (db.query(MarketplaceAccount)
-               .filter(MarketplaceAccount.platform == "ebay").first())
+    account = (
+        db.query(MarketplaceAccount)
+        .filter(
+            MarketplaceAccount.platform == "ebay",
+            MarketplaceAccount.user_id == _user["id"],
+        )
+        .first()
+    )
     if not account:
         return JSONResponse(status_code=400,
                             content={"ok": False, "error": "eBay is not connected."})
@@ -3060,17 +3202,28 @@ async def books_draft_photos(offer_id: str, body: dict,
     from src.marketplace_sync import user_credentials
     from src.models import MarketplaceAccount
 
-    images = [str(u) for u in (body.get("images") or []) if u]
+    from src.net_security import is_safe_display_url
+
+    images = [str(u).strip() for u in (body.get("images") or []) if u]
     if not images:
         return JSONResponse(status_code=400,
                             content={"ok": False, "error": "No photos were given."})
+    if any(not is_safe_display_url(u) for u in images):
+        return JSONResponse(status_code=400,
+                            content={"ok": False, "error": "Invalid photo URL."})
     sku = str(body.get("sku") or "").strip()
     if not sku:
         return JSONResponse(status_code=400,
                             content={"ok": False, "error": "A sku is required."})
 
-    account = (db.query(MarketplaceAccount)
-               .filter(MarketplaceAccount.platform == "ebay").first())
+    account = (
+        db.query(MarketplaceAccount)
+        .filter(
+            MarketplaceAccount.platform == "ebay",
+            MarketplaceAccount.user_id == _user["id"],
+        )
+        .first()
+    )
     if not account:
         return JSONResponse(status_code=400,
                             content={"ok": False, "error": "eBay is not connected."})
@@ -3763,8 +3916,14 @@ async def create_manual_listing(body: dict, db: Session = Depends(get_db), _user
             price_cents = int(round(price_val * 100))
         except (ValueError, TypeError):
             price_cents = 0
+    else:
+        try:
+            price_cents = int(price_cents)
+        except (ValueError, TypeError):
+            return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid price"})
+    price_cents = max(0, price_cents)
 
-    currency = (body.get("currency") or config.DEFAULT_CURRENCY or "CAD").upper().strip()
+    currency = (body.get("currency") or config.DEFAULT_CURRENCY or "CAD").upper().strip()[:10]
 
     # Platforms: array of cross-listed channels (e.g. ["ebay", "etsy", "facebook"])
     platforms_raw = body.get("platforms")
@@ -3772,14 +3931,19 @@ async def create_manual_listing(body: dict, db: Session = Depends(get_db), _user
     if isinstance(platforms_raw, list):
         for p in platforms_raw:
             if isinstance(p, str) and p.strip():
-                cleaned_platforms.append(p.strip().lower())
+                cleaned_platforms.append(p.strip().lower()[:30])
     if not cleaned_platforms:
-        cleaned_platforms = [(body.get("platform") or "local").lower().strip()]
+        cleaned_platforms = [(body.get("platform") or "local").lower().strip()[:30]]
     platform = cleaned_platforms[0]
 
     status = (body.get("status") or "active").lower().strip()
+    if status not in ("active", "sold", "draft", "ended", "written_off"):
+        status = "active"
     is_sold = status == "sold" or bool(body.get("is_sold"))
-    quantity = int(body.get("quantity") or (0 if is_sold else 1))
+    try:
+        quantity = max(0, int(body.get("quantity") if body.get("quantity") is not None else (0 if is_sold else 1)))
+    except (ValueError, TypeError):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid quantity"})
 
     # Cost & Investment tracking (what we bought it for + parts/repairs)
     purchase_price_cents = body.get("purchase_price_cents")
@@ -3789,6 +3953,12 @@ async def create_manual_listing(body: dict, db: Session = Depends(get_db), _user
             purchase_price_cents = int(round(purchase_val * 100))
         except (ValueError, TypeError):
             purchase_price_cents = 0
+    else:
+        try:
+            purchase_price_cents = int(purchase_price_cents)
+        except (ValueError, TypeError):
+            return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid purchase price"})
+    purchase_price_cents = max(0, purchase_price_cents)
 
     parts_raw = body.get("parts") or []
     cleaned_parts = []
@@ -3807,7 +3977,11 @@ async def create_manual_listing(body: dict, db: Session = Depends(get_db), _user
                 except (ValueError, TypeError):
                     c_cents = 0
             else:
-                c_cents = int(c_cents)
+                try:
+                    c_cents = int(c_cents)
+                except (ValueError, TypeError):
+                    c_cents = 0
+            c_cents = max(0, c_cents)
             cleaned_parts.append({
                 "description": desc,
                 "cost_cents": c_cents,
@@ -3830,10 +4004,14 @@ async def create_manual_listing(body: dict, db: Session = Depends(get_db), _user
     if not team_id:
         team_id = user_team_ids[0]
 
+    from src.net_security import is_safe_display_url
+
     sku = (body.get("sku") or "").strip()
     description = (body.get("description") or "").strip()
     category = (body.get("category") or "Local Sales").strip()
     image_url = (body.get("image_url") or "").strip() or "/static/img/placeholder.svg"
+    if not is_safe_display_url(image_url):
+        return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid image_url"})
 
     platform_listing_id = sku or f"LOCAL-{secrets.token_hex(4).upper()}"
 
@@ -3953,11 +4131,13 @@ def _group_members(db: Session, group_id: int) -> list:
     )
 
 
-def _serialise_group(db: Session, group_id: int) -> dict:
+def _serialise_group(db: Session, group_id: int, allowed_team_ids: list = None) -> dict:
     """A group summary: one card, members listed inside."""
     from src.models import ListingGroup
 
     members = _group_members(db, group_id)
+    if allowed_team_ids is not None:
+        members = [m for m in members if m.team_id in allowed_team_ids]
     if not members:
         return {"id": group_id, "members": [], "representative": None}
 
@@ -4188,7 +4368,10 @@ async def update_group(group_id: int, body: dict, db: Session = Depends(get_db),
 
     if "purchase_price_cents" in body or "purchase_price" in body:
         if "purchase_price_cents" in body:
-            group.purchase_price_cents = max(0, int(body["purchase_price_cents"]))
+            try:
+                group.purchase_price_cents = max(0, int(body["purchase_price_cents"]))
+            except (TypeError, ValueError):
+                return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid purchase_price_cents"})
         else:
             try:
                 group.purchase_price_cents = max(0, int(round(float(body["purchase_price"]) * 100)))
@@ -4211,18 +4394,26 @@ async def update_group(group_id: int, body: dict, db: Session = Depends(get_db),
                         c = int(round(float(p.get("cost") or 0) * 100))
                     except (TypeError, ValueError):
                         c = 0
-                c = int(c)
+                else:
+                    try:
+                        c = int(c)
+                    except (TypeError, ValueError):
+                        c = 0
+                c = max(0, c)
                 cleaned.append({"description": desc, "cost_cents": c, "cost": round(c / 100, 2)})
                 parts_total += c
         group.parts_json = cleaned
         group.parts_cost_cents = parts_total
 
     if "available_quantity" in body:
-        group.available_quantity = max(0, int(body["available_quantity"]))
+        try:
+            group.available_quantity = max(0, int(body["available_quantity"]))
+        except (TypeError, ValueError):
+            return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid available_quantity"})
 
     group.updated_at = datetime.utcnow()
     db.commit()
-    return {"ok": True, "group": _serialise_group(db, group_id)}
+    return {"ok": True, "group": _serialise_group(db, group_id, allowed_team_ids=user_team_ids)}
 
 
 @api_router.put("/listings/{listing_id}")
@@ -4243,6 +4434,18 @@ async def update_listing(listing_id: int, body: dict, db: Session = Depends(get_
             return JSONResponse(status_code=400, content={"ok": False, "error": "team_id must be a number"})
         if new_team not in user_team_ids:
             return JSONResponse(status_code=404, content={"ok": False, "error": "Target team not found or unauthorized"})
+        if listing.team_id != new_team and listing.group_id is not None:
+            # Never leave a listing in a ListingGroup belonging to another team.
+            from src.models import ListingGroup
+            old_gid = listing.group_id
+            listing.group_id = None
+            remaining = [m for m in _group_members(db, old_gid) if m.id != listing.id]
+            if len(remaining) < 2:
+                for m in remaining:
+                    m.group_id = None
+                old_grp = db.get(ListingGroup, old_gid)
+                if old_grp:
+                    db.delete(old_grp)
         listing.team_id = new_team
 
     if "purchase_price" in body or "purchase_price_cents" in body:
@@ -4293,7 +4496,11 @@ async def update_listing(listing_id: int, body: dict, db: Session = Depends(get_
                     except (ValueError, TypeError):
                         c_cents = 0
                 else:
-                    c_cents = int(c_cents)
+                    try:
+                        c_cents = int(c_cents)
+                    except (ValueError, TypeError):
+                        c_cents = 0
+                c_cents = max(0, c_cents)
                 cleaned_parts.append({
                     "description": desc,
                     "cost_cents": c_cents,
@@ -4311,6 +4518,11 @@ async def update_listing(listing_id: int, body: dict, db: Session = Depends(get_
                 p_cents = int(round(p_val * 100))
             except (ValueError, TypeError):
                 p_cents = listing.price_cents
+        else:
+            try:
+                p_cents = int(p_cents)
+            except (ValueError, TypeError):
+                return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid price_cents"})
         listing.price_cents = max(0, int(p_cents))
         curr = listing.currency or config.DEFAULT_CURRENCY or "CAD"
         listing.price_raw = f"{curr} {listing.price_cents / 100:.2f}"
@@ -4321,18 +4533,21 @@ async def update_listing(listing_id: int, body: dict, db: Session = Depends(get_
         if isinstance(platforms_raw, list):
             for p in platforms_raw:
                 if isinstance(p, str) and p.strip():
-                    cleaned_platforms.append(p.strip().lower())
+                    cleaned_platforms.append(p.strip().lower()[:30])
         listing.platforms_json = cleaned_platforms
         if cleaned_platforms:
             listing.platform = cleaned_platforms[0]
 
     if "image_url" in body:
+        from src.net_security import is_safe_display_url
         img_val = (body.get("image_url") or "").strip()
+        if img_val and not is_safe_display_url(img_val):
+            return JSONResponse(status_code=400, content={"ok": False, "error": "Invalid image_url"})
         listing.image_url = img_val or None
 
     if "status" in body:
         new_status = (body.get("status") or "").lower().strip()
-        if new_status:
+        if new_status in ("active", "sold", "draft", "ended", "written_off"):
             listing.status = new_status
             if new_status == "sold":
                 if not listing.is_sold:

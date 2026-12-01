@@ -321,12 +321,23 @@ class MarketplaceAdapter(ABC):
         if extra_data:
             # Merge, never replace. A refresh response carries only the token
             # fields, so assigning it wholesale dropped everything learned
-            # separately — registration_marketplace_id among them. Losing that
-            # made the eBay sync fall back to EBAY_US, and shipping is quoted per
-            # marketplace: a listing that ships free within Canada came back with
-            # a US shipping charge and was recorded as paid postage.
-            merged = dict(account.token_data or {})
-            merged.update(extra_data)
+            # separately — registration_marketplace_id among them.
+            #
+            # Strip raw OAuth secrets before persisting to the unencrypted JSON
+            # column; tokens live exclusively in the EncryptedText columns.
+            _SENSITIVE_TOKEN_KEYS = {
+                "access_token", "refresh_token", "id_token",
+                "client_secret", "token_secret",
+            }
+            safe_extra = {
+                k: v for k, v in extra_data.items()
+                if str(k).lower() not in _SENSITIVE_TOKEN_KEYS
+            }
+            merged = {
+                k: v for k, v in dict(account.token_data or {}).items()
+                if str(k).lower() not in _SENSITIVE_TOKEN_KEYS
+            }
+            merged.update(safe_extra)
             account.token_data = merged
 
         if shop_id:
@@ -387,10 +398,12 @@ class MarketplaceAdapter(ABC):
 
         for data in listings:
             try:
-                # Check if listing already exists
+                # Check if listing already exists within this team (never
+                # overwrite another tenant's listing with a colliding platform id).
                 existing = db.query(Listing).filter_by(
                     platform=self.PLATFORM,
-                    platform_listing_id=str(data.get("platform_listing_id", ""))
+                    platform_listing_id=str(data.get("platform_listing_id", "")),
+                    team_id=target_team_id,
                 ).first()
 
                 if existing:
@@ -510,11 +523,12 @@ class MarketplaceAdapter(ABC):
             if not item_id:
                 continue
             try:
-                existing = (
-                    db.query(Listing)
-                    .filter_by(platform=self.PLATFORM, platform_listing_id=item_id)
-                    .first()
+                existing_q = db.query(Listing).filter_by(
+                    platform=self.PLATFORM, platform_listing_id=item_id
                 )
+                if team_id is not None:
+                    existing_q = existing_q.filter(Listing.team_id == team_id)
+                existing = existing_q.first()
                 sold_at = sale.get("sold_at") or datetime.utcnow()
                 price_cents = int(sale.get("price_cents") or 0)
                 currency = sale.get("currency") or "CAD"

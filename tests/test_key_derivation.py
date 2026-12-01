@@ -27,8 +27,8 @@ class KeyDerivationTest(unittest.TestCase):
 
     def test_new_values_use_the_current_key(self):
         stored = sc.encrypt("hunter2")
-        self.assertTrue(stored.startswith(sc.PREFIX_V2))
-        self.assertEqual(sc.stored_version(stored), "v2")
+        self.assertTrue(stored.startswith(sc.PREFIX_V3))
+        self.assertEqual(sc.stored_version(stored), "v3")
         self.assertEqual(sc.decrypt(stored), "hunter2")
 
     def test_a_value_written_under_the_old_key_still_opens(self):
@@ -129,7 +129,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(moved, 1)
 
         raw = list(self._raw("user_marketplace_credentials", "value").values())[0]
-        self.assertTrue(raw.startswith(sc.PREFIX_V2))
+        self.assertTrue(raw.startswith(sc.PREFIX_V3))
         self.assertNotIn(sc.PREFIX_V1, raw)
 
         # And it still reads back as the same secret.
@@ -147,7 +147,7 @@ class MigrationTest(unittest.TestCase):
         self.assertEqual(sc.migrate_legacy_values(self.db), 2)
 
         raws = self._raw("marketplace_accounts", "access_token")
-        self.assertTrue(all(v.startswith(sc.PREFIX_V2) for v in raws.values()))
+        self.assertTrue(all(v.startswith(sc.PREFIX_V3) for v in raws.values()))
 
         account = self.db.query(MarketplaceAccount).filter(
             MarketplaceAccount.user_id == self.user.id).first()

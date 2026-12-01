@@ -1,39 +1,44 @@
 """Login sessions, with the bearer token never stored.
 
-The session cookie IS the credential: whoever holds it is the user until it
-expires. Those rows live in the database, which this deployment copies into
-nightly snapshots and backups, and a stored token is usable the moment it is
-read — there is no cracking step to slow anyone down. Storing it verbatim means
-one leaked backup is every live session.
+Only a **keyed HMAC-SHA256** digest (peppered via HKDF-SHA256 from
+``SECRET_KEY``) is stored in the database (``hmac-sha256:<64 hex>``). Even if a
+backup leaks, an attacker without the server-side pepper cannot verify tokens
+offline.
 
-So only a hash is stored. SHA-256 is the right choice here rather than bcrypt:
-the token is 48 bytes from ``secrets.token_urlsafe``, so there is no dictionary to
-guess and nothing for a slow hash to defend against. That is the same reasoning
-OWASP gives for high-entropy session identifiers — a slow KDF buys nothing when
-the input is 384 bits of randomness, and it would cost a hash on every request.
-
-Rows written before this change hold the token itself. They are matched once, by
-:func:`find`, and rewritten as a hash in passing, so no session is logged out and
-the plaintext does not survive the next use.
+Rows written under older formats (unkeyed ``sha256:`` or raw plaintext) are
+transparently matched once by :func:`find` and upgraded in place, and
+:func:`hash_existing` converts any remaining plaintext rows at startup.
 """
 
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 from datetime import datetime, timedelta
 from typing import Optional
 
-# Prefix rather than a bare digest: a token and a digest are both 64 characters,
-# so without it a legacy row and a hashed one are indistinguishable, and matching
-# a raw token against a digest would silently never succeed.
-HASH_PREFIX = "sha256:"
+from src import secrets_crypto
+
+HASH_PREFIX = "hmac-sha256:"
+LEGACY_SHA256_PREFIX = "sha256:"
+_PEPPER_INFO = b"marketplace-dashboard:sessions:hmac:v1"
 
 SESSION_DAYS = 7
 
 
+def _pepper() -> bytes:
+    return secrets_crypto.derive_subkey(_PEPPER_INFO, 32)
+
+
 def hash_token(token: str) -> str:
-    return HASH_PREFIX + hashlib.sha256(token.encode("utf-8")).hexdigest()
+    """Return the keyed HMAC-SHA256 digest of ``token``."""
+    digest = hmac.new(_pepper(), token.encode("utf-8"), hashlib.sha256).hexdigest()
+    return HASH_PREFIX + digest
+
+
+def _legacy_sha256(token: str) -> str:
+    return LEGACY_SHA256_PREFIX + hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def new_token() -> str:
@@ -42,10 +47,7 @@ def new_token() -> str:
 
 
 def create(db, user_id: int, days: int = SESSION_DAYS) -> str:
-    """Start a session and return the token to put in the cookie.
-
-    The token is returned, never stored; only its hash goes to the database.
-    """
+    """Start a session and return the token to put in the cookie."""
     from src.models import AuthSession
 
     token = new_token()
@@ -61,8 +63,8 @@ def create(db, user_id: int, days: int = SESSION_DAYS) -> str:
 def find(db, token: str):
     """The session for a presented token, or None.
 
-    Falls back to a plaintext match for rows written before hashing existed, and
-    upgrades such a row to a hash on the way out.
+    Matches keyed ``hmac-sha256:`` first, then transparently falls back to
+    legacy ``sha256:`` or plaintext rows and upgrades them in place.
     """
     from src.models import AuthSession
 
@@ -74,12 +76,15 @@ def find(db, token: str):
     if row:
         return row
 
-    legacy = db.query(AuthSession).filter(AuthSession.token == token).first()
+    legacy_sha = _legacy_sha256(token)
+    legacy = (
+        db.query(AuthSession)
+        .filter(AuthSession.token.in_([legacy_sha, token]))
+        .first()
+    )
     if legacy is None:
         return None
 
-    # Rewrite in place. A failure here must not stop the login: the session is
-    # valid either way, it just keeps its older form.
     try:
         legacy.token = hashed
         db.commit()
@@ -89,50 +94,49 @@ def find(db, token: str):
 
 
 def hash_existing(db) -> int:
-    """Rewrite any session token still stored verbatim as a digest.
-
-    Rows upgrade lazily on next use, but "next use" can be days away — and a
-    backup taken in the meantime still holds live sessions, which is the whole
-    problem this change exists to remove. So they are converted now.
-
-    Safe to run repeatedly and safe to interrupt: a row is either already a
-    digest, in which case it is skipped, or it is not, in which case hashing it
-    leaves the holder's cookie working, because the cookie is hashed on the way
-    in and produces the same digest.
-    """
+    """Rewrite any session token still stored verbatim as a keyed HMAC digest,
+    and prune expired sessions."""
     from src.models import AuthSession
 
     migrated = 0
     try:
+        # Prune expired sessions while we're here.
+        db.query(AuthSession).filter(AuthSession.expires_at < datetime.utcnow()).delete(
+            synchronize_session=False
+        )
         rows = db.query(AuthSession).all()
     except Exception:
         return 0
 
     for row in rows:
         token = row.token or ""
-        if not token or token.startswith(HASH_PREFIX):
+        if (
+            not token
+            or token.startswith(HASH_PREFIX)
+            or token.startswith(LEGACY_SHA256_PREFIX)
+        ):
             continue
         row.token = hash_token(token)
         migrated += 1
 
-    if migrated:
-        try:
-            db.commit()
-        except Exception:
-            db.rollback()
-            return 0
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        return 0
     return migrated
 
 
 def destroy(db, token: str) -> int:
-    """Log out: delete the session for a presented token, either form."""
+    """Log out: delete the session for a presented token (any format)."""
     from src.models import AuthSession
 
     if not token:
         return 0
+    candidates = [hash_token(token), _legacy_sha256(token), token]
     deleted = (
         db.query(AuthSession)
-        .filter(AuthSession.token.in_([hash_token(token), token]))
+        .filter(AuthSession.token.in_(candidates))
         .delete(synchronize_session=False)
     )
     db.commit()

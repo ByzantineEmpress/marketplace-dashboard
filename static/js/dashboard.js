@@ -684,7 +684,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         modalBody.innerHTML = `
             <div class="modal-media">
-                <img src="${image}" alt="${escapeHtml(listing.title || 'Listing')}" loading="lazy" onerror="this.src='/static/img/placeholder.svg'">
+                <img src="${escapeHtml(isSafeUrl(image) ? image : '/static/img/placeholder.svg')}" alt="${escapeHtml(listing.title || 'Listing')}" loading="lazy">
             </div>
             <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; margin-bottom: 12px; gap: 8px; flex-wrap: wrap;">
                 <span style="font-size: 12px; color: var(--text-muted);">Photo:</span>
@@ -697,9 +697,9 @@ document.addEventListener("DOMContentLoaded", () => {
                 </div>
             </div>
             <div class="modal-price-row">
-                <div class="modal-price">${price} <span style="font-size:14px;font-weight:normal;color:var(--text-muted);">${listing.currency || 'CAD'}</span></div>
+                <div class="modal-price">${escapeHtml(price)} <span style="font-size:14px;font-weight:normal;color:var(--text-muted);">${escapeHtml(listing.currency || 'CAD')}</span></div>
                 <div>
-                    <span class="card-status card-status--${listing.status || 'unknown'}">${listing.status === 'written_off' ? 'Written Off' : (listing.status || 'unknown')}</span>
+                    <span class="card-status card-status--${escapeHtml(listing.status || 'unknown')}">${listing.status === 'written_off' ? 'Written Off' : escapeHtml(listing.status || 'unknown')}</span>
                     ${listing.is_sold ? '<span class="card-status card-status--sold">Sold</span>' : ''}
                 </div>
             </div>
@@ -729,7 +729,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 </div>
                 <div class="modal-detail-item">
                     <span class="modal-detail-label">Platform</span>
-                    <span class="modal-detail-value">${listing.platform ? listing.platform.toUpperCase() : '—'}</span>
+                    <span class="modal-detail-value">${listing.platform ? escapeHtml(listing.platform.toUpperCase()) : '—'}</span>
                 </div>
             </div>
             ${listing.description ? `
@@ -2834,19 +2834,19 @@ function renderCard(listing) {
     const metricsHtml = renderEngagementChip(listing);
 
     return `
-        <div class="listing-card${isSold ? " listing-card--sold" : ""}${missingCost ? " listing-card--missing-cost" : ""}${isGroup ? " listing-card--group" : ""}" data-id="${listing.id}" data-platform="${listing.platform}">
+        <div class="listing-card${isSold ? " listing-card--sold" : ""}${missingCost ? " listing-card--missing-cost" : ""}${isGroup ? " listing-card--group" : ""}" data-id="${escapeHtml(listing.id)}" data-platform="${escapeHtml(listing.platform)}">
             <span class="card-select-check">✓</span>
             <div class="card-platform-badge" style="display:flex;gap:4px;flex-wrap:wrap;max-width:85%;">${platformBadges}</div>
             <div class="card-image">
-                <img src="${image}" alt="${escapeHtml(listing.title || 'Listing')}" loading="lazy" draggable="false" onerror="this.src='/static/img/placeholder.svg'">
+                <img src="${escapeHtml(isSafeUrl(image) ? image : '/static/img/placeholder.svg')}" alt="${escapeHtml(listing.title || 'Listing')}" loading="lazy" draggable="false">
             </div>
             <div class="card-body">
                 <h3 class="card-title">${escapeHtml(listing.title || "Untitled")}</h3>
-                <p class="card-price">${price}</p>
+                <p class="card-price">${escapeHtml(price)}</p>
                 ${delistAlert}
                 ${costLine}
                 <div class="card-flags">
-                    <span class="card-status card-status--${listing.status || 'unknown'}">${listing.status === 'written_off' ? 'Written Off' : (listing.status || "unknown")}</span>
+                    <span class="card-status card-status--${escapeHtml(listing.status || 'unknown')}">${listing.status === 'written_off' ? 'Written Off' : escapeHtml(listing.status || "unknown")}</span>
                     ${freeShippingChip}
                     ${groupChip}
                     ${missingCost ? `<span class="card-status card-status--missing-cost" title="No purchase price recorded">No Cost</span>` : ""}

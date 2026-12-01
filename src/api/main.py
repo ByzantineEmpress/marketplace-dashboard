@@ -149,7 +149,7 @@ async def lifespan(app: FastAPI):
         moved = secrets_crypto.migrate_legacy_values(_db)
         if moved:
             print(f"[security] re-encrypted {moved} stored credential(s) under "
-                  f"the PBKDF2 key. No account needs re-linking.")
+                  f"AES-256-GCM (v3). No account needs re-linking.")
     finally:
         _db.close()
 
@@ -196,20 +196,25 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title=config.APP_NAME,
     lifespan=lifespan,
-    docs_url="/api/docs",       # Swagger UI (auto-generated OpenAPI)
-    redoc_url="/api/redoc",     # Alternative docs
+    docs_url="/api/docs" if config.APP_DEBUG else None,
+    redoc_url="/api/redoc" if config.APP_DEBUG else None,
+    openapi_url="/openapi.json" if config.APP_DEBUG else None,
 )
 
 # ---------- Middleware ----------
 
-# CORS — only allow the origins we configure (OWASP A05)
-allowed_origins = config.ALLOWED_ORIGINS.split(",")
+# CORS — only allow the origins we configure (OWASP A05); strip whitespace
+# and never allow wildcard "*" alongside allow_credentials=True.
+allowed_origins = [
+    o.strip() for o in (config.ALLOWED_ORIGINS or "").split(",")
+    if o.strip() and o.strip() != "*"
+]
 app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-CSRF-Token", "X-Requested-With"],
 )
 
 # GZIP — compress responses for smaller payloads (performance)
@@ -305,20 +310,25 @@ async def security_headers(request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
-    response.headers["X-XSS-Protection"] = "1; mode=block"
+    # Deprecated XSS auditor is disabled (OWASP recommendation).
+    response.headers["X-XSS-Protection"] = "0"
     response.headers["Strict-Transport-Security"] = (
         "max-age=63072000; includeSubDomains; preload" if config.REQUIRE_HTTPS else "max-age=0"
     )
-    # 'self' only: all page scripts live in /static/js/* (no inline scripts),
-    # so we don't need 'unsafe-inline'. Google Fonts origins are allowed
-    # because base.html loads the Inter font from there.
+    # 'self' only: all page scripts live in /static/js/* (no inline scripts).
+    # base-uri, form-action, object-src, and frame-ancestors block HTML-injection
+    # amplification, plugin embeds, and clickjacking.
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; script-src 'self'; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "img-src 'self' data: https:; "
-        "font-src 'self' data: https://fonts.gstatic.com"
+        "font-src 'self' data: https://fonts.gstatic.com; "
+        "base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'none'"
     )
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(self), microphone=(), geolocation=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
     response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
     return response
 

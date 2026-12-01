@@ -23,13 +23,14 @@ def register(app):
     This function is called automatically when the plugin is loaded.
     You can add API routes, templates, static files, etc.
     """
-    from fastapi import APIRouter
+    from fastapi import APIRouter, Depends
+    from src.api.routes import check_auth
 
     router = APIRouter()
 
-    # Example: a simple stats endpoint
+    # Example: a simple stats endpoint (requires authentication)
     @router.get("/plugin/price-alerts/stats")
-    async def price_alert_stats():
+    async def price_alert_stats(_user: dict = Depends(check_auth)):
         """Return alert statistics (stub — implement your logic)."""
         return {
             "alerted_listings": 0,

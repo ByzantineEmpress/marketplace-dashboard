@@ -125,10 +125,27 @@
 
 /* --- Shared helpers (used by dashboard.js and admin.js) --- */
 
-/* Escape a string for safe insertion into HTML (prevents XSS). */
+/* Escape a string for safe insertion into HTML text OR quoted attributes (prevents XSS). */
 function escapeHtml(str) {
-    if (!str) return "";
-    const div = document.createElement("div");
-    div.textContent = String(str);
-    return div.innerHTML;
+    if (str === null || str === undefined) return "";
+    return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+/* Validate that a dynamic URL is safe for href / src / location assignment. */
+function isSafeUrl(url) {
+    if (!url || typeof url !== "string") return false;
+    var trimmed = url.trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return true;
+    try {
+        var parsed = new URL(trimmed, window.location.origin);
+        return parsed.protocol === "https:" || parsed.protocol === "http:";
+    } catch (_e) {
+        return false;
+    }
 }

@@ -1,40 +1,22 @@
-"""Encryption for secrets held at rest.
+"""Best-in-class encryption for secrets held at rest.
 
-Marketplace OAuth tokens and API credentials let someone read and act on a
-seller's real accounts. They are stored in the database, which in this deployment
-is a SQLite file that gets copied into backups and nightly snapshots, so plaintext
-columns would spread working credentials across every backup.
+Format & Cipher Evolution
+-------------------------
+* **v3 (current)**: ``enc:v3:<kid>:<b64url(nonce_12 || ciphertext || tag_16)>``
+  Uses **AES-256-GCM** (AEAD) with a 256-bit key, a fresh 96-bit CSPRNG nonce
+  per encryption, a 128-bit authentication tag, and optional **Associated
+  Authenticated Data (AAD)** binding ciphertexts to their table/column/context.
+  Keys come from the dedicated ``DATA_ENCRYPTION_KEYS`` keyring env var
+  (``kid1:<b64-or-hex-32-bytes>,kid0:<older-key>``) for zero-downtime key
+  rotation, falling back to an **HKDF-SHA256** subkey derived from
+  ``SECRET_KEY`` under ``kid="default"`` when ``DATA_ENCRYPTION_KEYS`` is unset.
+* **v2 (legacy, read-only)**: ``enc:v2:<fernet>`` — PBKDF2-HMAC-SHA256 (600k)
+  derived key + Fernet (AES-128-CBC + HMAC-SHA256).
+* **v1 (legacy, read-only)**: ``enc:v1:<fernet>`` — bare SHA-256 + Fernet.
 
-Design notes
-------------
-* The key is derived from ``SECRET_KEY`` with a domain-separation label, so the
-  variable that already protects sessions also protects stored secrets without
-  being used raw as a key.
-* Values are stored as ``enc:v2:<fernet token>``. The prefix makes the format
-  self-describing, which is what lets a stored value be read with the key it was
-  actually written with after the derivation changed. Anything without a prefix
-  is passed through, so rows written before encryption existed keep working.
-* Decryption never raises. A wrong or rotated ``SECRET_KEY`` returns the stored
-  text rather than taking down login or a sync. Callers that need to tell
-  "unreadable" from "readable" can check :func:`is_encrypted`.
-
-The key derivation changed, and old values still read
------------------------------------------------------
-v1 derived the key with a bare SHA-256. That is fast, which is the property you
-do not want in a key derivation: if SECRET_KEY is a human-chosen string rather
-than 32 random bytes, an attacker holding a backup can test guesses at billions
-per second. v2 uses PBKDF2-HMAC-SHA256, OWASP's recommendation for this
-construction, which makes each guess cost that much more.
-
-The salt is fixed and domain-separated rather than random per value. A random
-salt would have to be stored with each ciphertext, and it buys nothing here: the
-input is an application secret, not a password, so the salt's job is separation
-between uses rather than defeating a rainbow table. Randomness would also make
-the derived key unreproducible, and then every value would need its own key.
-
-v1 values stay readable, and :func:`migrate_legacy_values` re-writes them as v2.
-Until that has run, both keys exist in memory and the prefix decides which is
-used, so a failure to migrate degrades to "still readable" rather than "lost".
+``migrate_legacy_values(db)`` upgrades ``v1``, ``v2``, and rotated-key ``v3``
+rows to the active ``v3`` AES-256-GCM key, and scrubs any plaintext OAuth
+tokens left behind in ``marketplace_accounts.token_data``.
 """
 
 from __future__ import annotations
@@ -42,27 +24,34 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
-from typing import Optional, Tuple
+import os
+import re
+from typing import Dict, List, Optional, Tuple
 
+from cryptography.exceptions import InvalidTag
 from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 log = logging.getLogger(__name__)
 
 PREFIX_V1 = "enc:v1:"
 PREFIX_V2 = "enc:v2:"
-# Kept as the name callers already use, and as the marker that a value is ours.
-PREFIX = PREFIX_V2
+PREFIX_V3 = "enc:v3:"
+PREFIX = PREFIX_V3
 
-# Domain separation. Different labels mean the secrets key is not the key used for
-# anything else derived from SECRET_KEY.
 _LABEL_V1 = b"marketplace-dashboard:secrets:v1"
 _LABEL_V2 = b"marketplace-dashboard:secrets:v2"
+_HKDF_SALT = b"marketplace-dashboard:hkdf:v1"
+_HKDF_INFO_V3 = b"marketplace-dashboard:secrets:v3:aes256gcm"
 
-# OWASP's current PBKDF2-HMAC-SHA256 figure. Paid once per process: the derived
-# key is cached, and the secret is not re-derived per request or per value.
 PBKDF2_ITERATIONS = 600_000
+_AESGCM_NONCE_BYTES = 12
+_KID_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
 _fernets: dict = {}
+_hkdf_cache: dict = {}
 
 
 def _secret_key() -> str:
@@ -72,13 +61,110 @@ def _secret_key() -> str:
     return getattr(config, "SECRET_KEY", "") or ""
 
 
+def _data_encryption_keys_raw() -> str:
+    from src.config import config
+
+    return (getattr(config, "DATA_ENCRYPTION_KEYS", "") or "").strip()
+
+
+def derive_subkey(info: bytes, length: int = 32, *, secret: Optional[str] = None) -> bytes:
+    """Derive a domain-separated key from ``SECRET_KEY`` via HKDF-SHA256.
+
+    Used for session HMAC peppering, email verification token HMACs, CSRF
+    tokens, and the fallback AES-256-GCM key when ``DATA_ENCRYPTION_KEYS`` is
+    not explicitly configured.
+    """
+    sec = _secret_key() if secret is None else secret
+    if not sec:
+        raise ValueError("SECRET_KEY is not configured")
+    cache_key = (sec, info, length)
+    if cache_key not in _hkdf_cache:
+        hkdf = HKDF(
+            algorithm=hashes.SHA256(),
+            length=length,
+            salt=_HKDF_SALT,
+            info=info,
+        )
+        _hkdf_cache[cache_key] = hkdf.derive(sec.encode("utf-8"))
+    return _hkdf_cache[cache_key]
+
+
+def generate_data_key() -> str:
+    """Generate a fresh 256-bit random key encoded as urlsafe base64."""
+    return base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
+
+
+def _decode_key_material(raw: str) -> bytes:
+    """Decode a 32-byte key from hex (64 chars) or base64/urlsafe-base64."""
+    s = raw.strip()
+    if len(s) == 64:
+        try:
+            return bytes.fromhex(s)
+        except ValueError:
+            pass
+    # Pad base64 if needed
+    padded = s + "=" * (-len(s) % 4)
+    try:
+        key = base64.urlsafe_b64decode(padded.encode("ascii"))
+    except Exception as exc:
+        raise ValueError("Invalid base64 key material in DATA_ENCRYPTION_KEYS") from exc
+    if len(key) != 32:
+        raise ValueError(f"DATA_ENCRYPTION_KEYS entries must decode to 32 bytes (got {len(key)})")
+    return key
+
+
+def _parse_keyring() -> Tuple[Optional[str], Dict[str, bytes]]:
+    """Return ``(active_kid, {kid: 32_byte_key})``.
+
+    If ``DATA_ENCRYPTION_KEYS`` is set (e.g. ``k2:<b64>,k1:<b64>``), its first
+    entry is the active write key and all entries are available for decryption.
+    The HKDF-derived ``default`` key (from ``SECRET_KEY``) is always included as
+    a read fallback so values encrypted before ``DATA_ENCRYPTION_KEYS`` was
+    introduced remain readable and can be migrated seamlessly.
+    """
+    keys: Dict[str, bytes] = {}
+    active_kid: Optional[str] = None
+
+    raw = _data_encryption_keys_raw()
+    if raw:
+        for entry in raw.split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            if ":" in entry:
+                kid, mat = entry.split(":", 1)
+                kid = kid.strip()
+            else:
+                kid, mat = "k1", entry
+            if not _KID_RE.match(kid):
+                raise ValueError(f"Invalid key id {kid!r} in DATA_ENCRYPTION_KEYS")
+            keys[kid] = _decode_key_material(mat)
+            if active_kid is None:
+                active_kid = kid
+
+    sec = _secret_key()
+    if sec:
+        default_key = derive_subkey(_HKDF_INFO_V3, 32, secret=sec)
+        keys.setdefault("default", default_key)
+        if active_kid is None:
+            active_kid = "default"
+
+    return active_kid, keys
+
+
+def active_key_id() -> Optional[str]:
+    """Return the key id currently used for new encryptions, or None."""
+    kid, _ = _parse_keyring()
+    return kid
+
+
 def _legacy_key(secret: str) -> bytes:
-    """v1: a bare SHA-256. Kept only so existing values stay readable."""
+    """v1: a bare SHA-256. Kept only so existing v1 values stay readable."""
     return hashlib.sha256(_LABEL_V1 + secret.encode("utf-8")).digest()
 
 
 def _current_key(secret: str) -> bytes:
-    """v2: PBKDF2-HMAC-SHA256 over the application secret."""
+    """v2: PBKDF2-HMAC-SHA256 over the application secret (kept for v2 reads)."""
     return hashlib.pbkdf2_hmac(
         "sha256", secret.encode("utf-8"), _LABEL_V2,
         PBKDF2_ITERATIONS, dklen=32,
@@ -86,7 +172,7 @@ def _current_key(secret: str) -> bytes:
 
 
 def _fernet_for(version: str) -> Optional[Fernet]:
-    """The cached Fernet for a stored-value version, or None without a key."""
+    """Cached Fernet for legacy v1/v2 decryption, or None without a key."""
     secret = _secret_key()
     if not secret:
         return None
@@ -100,46 +186,92 @@ def _fernet_for(version: str) -> Optional[Fernet]:
 
 def is_encrypted(value: Optional[str]) -> bool:
     return isinstance(value, str) and (
-        value.startswith(PREFIX_V1) or value.startswith(PREFIX_V2))
+        value.startswith(PREFIX_V3)
+        or value.startswith(PREFIX_V2)
+        or value.startswith(PREFIX_V1)
+    )
 
 
 def stored_version(value: Optional[str]) -> Optional[str]:
-    """``"v1"``, ``"v2"``, or None when the value is not ours."""
+    """``"v3"``, ``"v2"``, ``"v1"``, or None when the value is not ours."""
     if not isinstance(value, str):
         return None
-    if value.startswith(PREFIX_V1):
-        return "v1"
+    if value.startswith(PREFIX_V3):
+        return "v3"
     if value.startswith(PREFIX_V2):
         return "v2"
+    if value.startswith(PREFIX_V1):
+        return "v1"
     return None
 
 
-def encrypt(plaintext: Optional[str]) -> Optional[str]:
-    """Encrypt a secret for storage, always under the current key.
+def stored_key_id(value: Optional[str]) -> Optional[str]:
+    """For a ``v3`` ciphertext, return its ``kid``; otherwise None."""
+    if not isinstance(value, str) or not value.startswith(PREFIX_V3):
+        return None
+    rest = value[len(PREFIX_V3):]
+    if ":" not in rest:
+        return None
+    return rest.split(":", 1)[0]
 
-    Returns the input unchanged when there is nothing to do (None or empty) or no
-    key is configured, so a misconfigured instance degrades to the previous
-    behaviour rather than losing credentials outright.
+
+def encrypt(plaintext: Optional[str], *, aad: Optional[bytes] = None) -> Optional[str]:
+    """Encrypt a secret for storage under the active AES-256-GCM key (``v3``).
+
+    When ``REQUIRE_HTTPS`` is enabled and no encryption key is configured,
+    fails closed by raising ``RuntimeError`` instead of storing plaintext.
     """
     if plaintext is None or plaintext == "":
         return plaintext
     if is_encrypted(plaintext):
         return plaintext  # already ours; do not double-wrap
 
-    fernet = _fernet_for("v2")
-    if fernet is None:
+    active_kid, keys = _parse_keyring()
+    if not active_kid or active_kid not in keys:
+        from src.config import config
+        if getattr(config, "REQUIRE_HTTPS", False):
+            raise RuntimeError(
+                "No encryption key configured (set DATA_ENCRYPTION_KEYS or SECRET_KEY); "
+                "refusing to store credentials in plaintext."
+            )
         log.warning(
-            "SECRET_KEY is not set; marketplace credentials are being stored "
-            "unencrypted. Set SECRET_KEY to enable encryption at rest."
+            "No encryption key is set; marketplace credentials are being stored "
+            "unencrypted. Set DATA_ENCRYPTION_KEYS or SECRET_KEY to enable encryption."
         )
         return plaintext
 
-    token = fernet.encrypt(plaintext.encode("utf-8"))
-    return PREFIX_V2 + token.decode("ascii")
+    nonce = os.urandom(_AESGCM_NONCE_BYTES)
+    ct = AESGCM(keys[active_kid]).encrypt(nonce, plaintext.encode("utf-8"), aad)
+    blob = base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+    return f"{PREFIX_V3}{active_kid}:{blob}"
 
 
-def _decrypt_with(version: str, stored: str) -> Optional[str]:
-    """Decrypt with one specific key. None means it did not work."""
+def _decrypt_v3(stored: str, *, aad: Optional[bytes] = None) -> Optional[str]:
+    rest = stored[len(PREFIX_V3):]
+    if ":" not in rest:
+        return None
+    kid, blob = rest.split(":", 1)
+    if not _KID_RE.match(kid):
+        return None
+    _, keys = _parse_keyring()
+    key = keys.get(kid)
+    if key is None:
+        return None
+    try:
+        padded = blob + "=" * (-len(blob) % 4)
+        raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+        if len(raw) < _AESGCM_NONCE_BYTES + 16:
+            return None
+        nonce, ct = raw[:_AESGCM_NONCE_BYTES], raw[_AESGCM_NONCE_BYTES:]
+        return AESGCM(key).decrypt(nonce, ct, aad).decode("utf-8")
+    except (InvalidTag, ValueError, TypeError):
+        return None
+
+
+def _decrypt_with(version: str, stored: str, *, aad: Optional[bytes] = None) -> Optional[str]:
+    """Decrypt with one specific version. None means it did not work."""
+    if version == "v3":
+        return _decrypt_v3(stored, aad=aad)
     fernet = _fernet_for(version)
     if fernet is None:
         return None
@@ -150,13 +282,12 @@ def _decrypt_with(version: str, stored: str) -> Optional[str]:
         return None
 
 
-def decrypt(stored: Optional[str]) -> Optional[str]:
+def decrypt(stored: Optional[str], *, aad: Optional[bytes] = None) -> Optional[str]:
     """Decrypt a stored secret. Never raises.
 
-    A value that is not in our format, including rows written before encryption
-    existed, is returned as-is. A value that cannot be decrypted is also returned
-    as-is, and logged, because the alternative is handing back an empty credential
-    that reads as "not connected" and hides the real problem.
+    A value without our prefix (pre-encryption plaintext) is returned as-is.
+    A value that cannot be decrypted is logged and returned as-is so callers
+    can detect unreadable credentials via :func:`is_encrypted`.
     """
     if stored is None or stored == "":
         return stored
@@ -165,52 +296,35 @@ def decrypt(stored: Optional[str]) -> Optional[str]:
     if version is None:
         return stored
 
-    if not _secret_key():
-        log.warning("Encrypted value found but SECRET_KEY is not set")
-        return stored
-
-    plain = _decrypt_with(version, stored)
+    plain = _decrypt_with(version, stored, aad=aad)
     if plain is not None:
         return plain
 
+    # If AAD was provided on a legacy v3 value written without AAD, try fallback
+    # once only when explicitly none? No: AAD mismatch MUST fail authentication!
     log.error(
         "Could not decrypt a stored marketplace credential with the %s key. This "
-        "normally means SECRET_KEY changed after the value was written, in which "
-        "case the account must be re-linked.", version,
+        "normally means DATA_ENCRYPTION_KEYS or SECRET_KEY changed after the value "
+        "was written, in which case the account must be re-linked.", version,
     )
     return stored
 
 
 def mask(value: Optional[str], keep: int = 4) -> str:
-    """A display-safe form of a secret: ``\u2022\u2022\u2022\u2022abcd``.
-
-    Used by the API so a settings page can show that something is configured
-    without ever sending the value to the browser.
-
-    The bullet is written as an escape rather than as the character itself, so
-    this file stays ASCII. A plain-text editor rewriting the file with the wrong
-    encoding once turned every non-ASCII character in a sibling module into
-    mojibake, and a mask is not worth that risk.
-    """
+    """A display-safe form of a secret: ``\u2022\u2022\u2022\u2022abcd``."""
     if not value:
         return ""
     bullet = "\u2022"
     plain = decrypt(value) or ""
+    if is_encrypted(plain):
+        return bullet * 8
     if len(plain) <= keep:
         return bullet * len(plain)
     return bullet * 8 + plain[-keep:]
 
 
-# -- Migration ------------------------------------------------------------
-#
-# The columns holding encrypted values, with the statement that reads each one.
-#
-# Written out in full rather than assembled from the table and column names. Two
-# reasons, and the second is the one that matters: reading through the ORM would
-# apply the decrypting column type and hand back plaintext, when what has to be
-# inspected is the stored ciphertext — and building the SQL from variables means
-# the statement text comes from data rather than from source. Naming each
-# statement makes the set of columns being rewritten auditable at a glance.
+# -- Migration & Rotation -------------------------------------------------
+
 def _encrypted_columns():
     from sqlalchemy import text
 
@@ -227,36 +341,39 @@ def _encrypted_columns():
 
 
 def migrate_legacy_values(db) -> int:
-    """Re-write v1 values under the v2 key. Returns how many were moved.
+    """Re-write ``v1``, ``v2``, or rotated-key ``v3`` values under the active
+    ``v3`` AES-256-GCM key. Returns how many values were upgraded.
 
-    A value that will not decrypt is left exactly as it is. It is unreadable
-    either way, and overwriting it would destroy the only copy of whatever the
-    seller's account needs.
+    Also scrubs any plaintext OAuth secrets from ``marketplace_accounts.token_data``.
     """
     from sqlalchemy import update
 
+    target_kid = active_key_id()
     migrated = 0
     for model, column, statement in _encrypted_columns():
         try:
             rows = db.execute(statement).fetchall()
         except Exception:
-            # A table that is not there yet is not a failure worth stopping for.
             db.rollback()
             continue
 
         for row_id, stored in rows:
-            if not isinstance(stored, str) or not stored.startswith(PREFIX_V1):
+            if not isinstance(stored, str) or not stored:
+                continue
+            ver = stored_version(stored)
+            needs_upgrade = (
+                ver in ("v1", "v2")
+                or (ver == "v3" and target_kid and stored_key_id(stored) != target_kid)
+            )
+            if not needs_upgrade:
                 continue
             plain = decrypt(stored)
             if plain is None or plain == stored:
                 log.warning(
-                    "Leaving an unreadable v1 value in place rather than "
-                    "overwriting the only copy of it.",
+                    "Leaving an unreadable %s value in place rather than "
+                    "overwriting the only copy of it.", ver,
                 )
                 continue
-            # Written through the model, so the column type does the encrypting
-            # under the current key rather than this function assembling
-            # ciphertext by hand.
             db.execute(
                 update(model).where(model.id == row_id).values({column: plain})
             )
@@ -266,5 +383,23 @@ def migrate_legacy_values(db) -> int:
             db.commit()
         except Exception:
             db.rollback()
+
+    # Scrub any legacy plaintext OAuth tokens from marketplace_accounts.token_data
+    try:
+        from src.models import MarketplaceAccount
+        _SENSITIVE = {"access_token", "refresh_token", "id_token", "client_secret", "token_secret"}
+        scrubbed = 0
+        for acct in db.query(MarketplaceAccount).filter(MarketplaceAccount.token_data.isnot(None)).all():
+            td = acct.token_data
+            if isinstance(td, dict) and any(str(k).lower() in _SENSITIVE for k in td):
+                acct.token_data = {
+                    k: v for k, v in td.items() if str(k).lower() not in _SENSITIVE
+                }
+                scrubbed += 1
+        if scrubbed:
+            db.commit()
+            log.info("Scrubbed plaintext OAuth tokens from %d marketplace_accounts.token_data row(s).", scrubbed)
+    except Exception:
+        db.rollback()
 
     return migrated

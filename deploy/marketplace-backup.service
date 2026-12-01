@@ -6,14 +6,20 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-# Optional off-host copy target, e.g. an S3 bucket. See deploy/backup-db.sh.
-# Create /etc/default/marketplace-backup with:
-#   OFFSITE_CMD='aws s3 cp "$1" s3://my-backups/marketplace/'
+# Optional settings in /etc/default/marketplace-backup (chmod 0600):
+#   AGE_RECIPIENT="age1..."
+#   OFFSITE_S3_URI="s3://my-backups/marketplace/"
 EnvironmentFile=-/etc/default/marketplace-backup
 Environment=REPO_DIR=/opt/marketplace-dashboard
+Environment=BACKUP_DIR=/var/backups/marketplace-dashboard
 ExecStart=/usr/local/bin/marketplace-backup
-# Modest hardening: the script only reads the DB and writes into ./data.
+UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=full
-ReadWritePaths=/opt/marketplace-dashboard/data
+PrivateDevices=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ProtectSystem=strict
+ReadOnlyPaths=/opt/marketplace-dashboard/data
+ReadWritePaths=/var/backups/marketplace-dashboard

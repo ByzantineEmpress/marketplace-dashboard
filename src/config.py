@@ -36,6 +36,10 @@ class Config:
 
     # -- Security / Auth --
     SECRET_KEY: str = "change-this-in-production-generate-a-real-one"
+    # Dedicated keyring for at-rest AES-256-GCM encryption of stored credentials.
+    # Format: "kid1:<base64-32-byte-key>,kid0:<older-key>" (first key is active
+    # for new writes; older keys remain active for decryption and rotation).
+    DATA_ENCRYPTION_KEYS: str = ""
     ADMIN_USERNAME: str = "admin"
     ADMIN_PASSWORD: str = "changeme123"  # Change on first login
 
@@ -48,7 +52,13 @@ class Config:
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
     GOOGLE_ALLOWED_EMAILS: list = field(default_factory=list)
-    GOOGLE_DEV_MODE: bool = True  # Enable local Google OAuth test simulator for dev/testing
+    # Disabled by default (fail-closed). Set GOOGLE_DEV_MODE=true only in local
+    # development or automated test suites.
+    GOOGLE_DEV_MODE: bool = False
+    # Verify eBay's X-EBAY-SIGNATURE ECDSA header on account-deletion POSTs.
+    EBAY_VERIFY_SIGNATURE: bool = True
+    # Peer IPs/CIDRs trusted to supply CF-Connecting-IP / X-Forwarded-For / X-Real-IP.
+    TRUSTED_PROXY_IPS: list = field(default_factory=lambda: ["127.0.0.1", "::1"])
 
     # -- OAuth keys for marketplace APIs (standard naming) --
     EBAY_CLIENT_ID: str = ""
@@ -225,9 +235,22 @@ def persist_env(updates: Dict[str, object]) -> None:
 
     Existing KEY=VALUE lines are updated in place (comments and untouched
     lines are preserved); new keys are appended at the bottom.
+
+    Rejects keys/values containing CR, LF, or NUL bytes so an admin setting
+    cannot inject new environment variables into .env.
     """
+    sanitized: Dict[str, str] = {}
+    for key, value in updates.items():
+        k = str(key).strip()
+        v = "" if value is None else str(value)
+        if not k or any(ch in k for ch in ("\r", "\n", "\x00", "=")):
+            raise ValueError(f"Invalid environment key: {k!r}")
+        if any(ch in v for ch in ("\r", "\n", "\x00")):
+            raise ValueError(f"Setting {k!r} cannot contain newline or control characters")
+        sanitized[k] = v
+
     lines = ENV_PATH.read_text(encoding="utf-8").splitlines() if ENV_PATH.exists() else []
-    pending = dict(updates)
+    pending = dict(sanitized)
     out = []
     for line in lines:
         stripped = line.strip()
@@ -240,3 +263,7 @@ def persist_env(updates: Dict[str, object]) -> None:
     for key, value in pending.items():
         out.append(f"{key}={value}")
     ENV_PATH.write_text("\n".join(out) + "\n", encoding="utf-8")
+    try:
+        os.chmod(ENV_PATH, 0o600)
+    except OSError:
+        pass

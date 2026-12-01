@@ -63,6 +63,10 @@ services:
       # See docs/DEPLOY.md for the full set of edge settings.
     expose:
       - "8000"
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 1g
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -73,14 +77,21 @@ services:
       start_period: 20s
 
   cloudflared:
-    image: cloudflare/cloudflared:latest
+    image: cloudflare/cloudflared:2025.2.1
     container_name: marketplace-cloudflared
     restart: unless-stopped
-    # The token identifies the tunnel and is issued by the Cloudflare dashboard.
-    # It is a credential: keep .env out of git (it already is).
-    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in .env}
+    # Pass TUNNEL_TOKEN via environment instead of CLI args so it does not
+    # appear in /proc/<pid>/cmdline or `ps`.
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in .env}
+    command: tunnel --no-autoupdate run
     depends_on:
       web:
         condition: service_healthy
+    cap_drop:
+      - ALL
+    read_only: true
+    pids_limit: 128
+    mem_limit: 256m
     security_opt:
       - no-new-privileges:true

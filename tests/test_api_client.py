@@ -66,8 +66,9 @@ class MarketplaceApiTest(unittest.TestCase):
         self.assertEqual(login_res.status_code, 200)
         data = login_res.json()
         self.assertTrue(data.get("ok"))
-        self.assertIn("token", data)
-        self.assertEqual(len(data["token"]), 64)
+        # Raw bearer token must NOT be leaked in JSON body (HttpOnly cookie only)
+        self.assertNotIn("token", data)
+        self.assertEqual(len(self.client.cookies.get("auth_token", "")), 64)
 
         # 2. Check protected pages with session cookie
         dash_res = self.client.get("/dashboard")
@@ -865,7 +866,7 @@ class MarketplaceApiTest(unittest.TestCase):
                 self.assertIsNotNone(pending)
                 # Stored as a digest, never the raw token.
                 self.assertEqual(len(pending.token_hash), 64)
-                self.assertTrue(pending.password_hash.startswith("$2b$"))
+                self.assertTrue(pending.password_hash.startswith("$argon2id$"))
                 self.assertNotIn(password, pending.password_hash)
                 pending_id = pending.id
             finally:
@@ -906,8 +907,8 @@ class MarketplaceApiTest(unittest.TestCase):
                                     json={"username": email, "password": password})
             self.assertEqual(good.status_code, 200)
             self.assertTrue(good.json()["ok"])
-            self.assertEqual(len(good.json()["token"]), 64)
-            self.client.cookies.set("auth_token", good.json()["token"])
+            self.assertEqual(len(good.cookies.get("auth_token", "")), 64)
+            self.client.cookies.set("auth_token", good.cookies.get("auth_token", ""))
             onb = self.client.get("/onboarding", follow_redirects=False)
             self.assertEqual(onb.status_code, 200)
 

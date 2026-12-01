@@ -451,21 +451,27 @@ class EmailVerificationTest(unittest.TestCase):
         and everyone would throttle each other.
         """
         from src.api.routes import client_ip
+        from src.config import config
 
         class FakeRequest:
-            def __init__(self, headers, host="203.0.113.9"):
+            def __init__(self, headers, host="127.0.0.1"):
                 self.headers = headers
                 self.client = type("C", (), {"host": host})()
 
-        # Cloudflare's header wins over both other sources.
+        # Untrusted peer cannot spoof forwarding headers.
+        self.assertEqual(
+            client_ip(FakeRequest({"cf-connecting-ip": "198.51.100.7"}, host="203.0.113.9")),
+            "203.0.113.9",
+        )
+        # Trusted proxy: Cloudflare's header wins over both other sources.
         self.assertEqual(
             client_ip(FakeRequest({"cf-connecting-ip": "198.51.100.7",
                                    "x-forwarded-for": "10.0.0.1"})),
             "198.51.100.7",
         )
-        # Falls back to the first (left-most) XFF entry, ignoring spoofable rest.
+        # Trusted proxy: walks XFF right-to-left skipping trusted proxies.
         self.assertEqual(
-            client_ip(FakeRequest({"x-forwarded-for": "198.51.100.8, 10.0.0.1, 10.0.0.2"})),
+            client_ip(FakeRequest({"x-forwarded-for": "198.51.100.8, 127.0.0.1"})),
             "198.51.100.8",
         )
         # X-Real-IP next.
@@ -473,9 +479,9 @@ class EmailVerificationTest(unittest.TestCase):
             client_ip(FakeRequest({"x-real-ip": "198.51.100.9"})), "198.51.100.9"
         )
         # Finally the socket peer.
-        self.assertEqual(client_ip(FakeRequest({})), "203.0.113.9")
+        self.assertEqual(client_ip(FakeRequest({})), "127.0.0.1")
         # Never returns an empty string (that would collapse every bucket).
-        self.assertEqual(client_ip(FakeRequest({"cf-connecting-ip": "  "})), "203.0.113.9")
+        self.assertEqual(client_ip(FakeRequest({"cf-connecting-ip": "  "})), "127.0.0.1")
 
     def test_signup_rate_limit_is_per_client_not_per_proxy(self):
         """Two CF-Connecting-IPs must not share one signup bucket."""

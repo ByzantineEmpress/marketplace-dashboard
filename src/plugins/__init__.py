@@ -69,14 +69,23 @@ def discover_plugins(plugin_dir: Path = None) -> List[Path]:
 def load_plugin(plugin_path: Path) -> Dict[str, Any]:
     """Load and register a single plugin file.
 
-    Returns a dict with the plugin metadata, or None if the plugin
-    has no PLUGIN_NAME (not a valid plugin).
+    Rejects symlinks and namespaces modules under ``marketplace_plugins.<stem>``
+    so a plugin can never shadow stdlib or third-party modules in ``sys.modules``.
     """
     try:
-        spec = importlib.util.spec_from_file_location(plugin_path.stem, plugin_path)
+        if plugin_path.is_symlink():
+            return {
+                "name": plugin_path.stem,
+                "description": "Rejected: symlink plugins are not allowed",
+                "version": "error",
+                "source": str(plugin_path),
+                "error": "Symlink plugins are not allowed",
+            }
+        module_name = f"marketplace_plugins.{plugin_path.stem}"
+        spec = importlib.util.spec_from_file_location(module_name, plugin_path)
         if spec and spec.loader:
             mod = importlib.util.module_from_spec(spec)
-            sys.modules[plugin_path.stem] = mod
+            sys.modules[module_name] = mod
             spec.loader.exec_module(mod)
 
             # Extract metadata
@@ -129,8 +138,9 @@ def discover_and_load_plugins(app=None) -> List[str]:
 
             # Register adapters if this plugin provides any
             from src.adapters import register_adapter
-            if hasattr(sys.modules.get(plugin_path.stem, None), "register_adapter"):
-                register_plugin_adapter(plugin_path.stem, _app)
+            ns_name = f"marketplace_plugins.{plugin_path.stem}"
+            if hasattr(sys.modules.get(ns_name, None), "register_adapter"):
+                register_plugin_adapter(ns_name, _app)
 
     return _loaded
 

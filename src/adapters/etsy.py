@@ -926,10 +926,48 @@ class EtsyAdapter(MarketplaceAdapter):
                     data={"rank": rank, "alt_text": ""}, timeout=90,
                 )
         else:
-            fetched = httpx.get(url, timeout=60, follow_redirects=True)
-            if fetched.status_code != 200 or not fetched.content:
+            from urllib.parse import urlparse
+            from src.config import config as _cfg
+            from src.net_security import validate_outbound_url
+
+            # Only allow HTTPS fetches to public hosts (never loopback, RFC 1918,
+            # or cloud metadata IPs). If an S3 public base URL is configured,
+            # allow its host; never follow redirects into internal networks.
+            allowed_hosts = None
+            if _cfg.S3_PUBLIC_BASE_URL:
+                s3_host = urlparse(_cfg.S3_PUBLIC_BASE_URL).hostname
+                if s3_host:
+                    allowed_hosts = (s3_host,)
+            safe_url = validate_outbound_url(
+                url,
+                allow_http=False,
+                allow_private=False,
+                allowed_hosts=allowed_hosts,
+            )
+            max_bytes = 15 * 1024 * 1024
+            chunks = []
+            total = 0
+            with httpx.stream("GET", safe_url, timeout=60, follow_redirects=False) as fetched:
+                if fetched.status_code != 200:
+                    return False
+                for chunk in fetched.iter_bytes(chunk_size=65536):
+                    total += len(chunk)
+                    if total > max_bytes:
+                        return False
+                    chunks.append(chunk)
+            content = b"".join(chunks)
+            if not content:
                 return False
-            files = {"image": ("image.jpg", fetched.content, "image/jpeg")}
+            # Verify image magic bytes (JPEG, PNG, GIF, WebP)
+            is_valid_img = (
+                content.startswith(b"\xff\xd8\xff")
+                or content.startswith(b"\x89PNG\r\n\x1a\n")
+                or content.startswith((b"GIF87a", b"GIF89a"))
+                or (content[:4] == b"RIFF" and content[8:12] == b"WEBP")
+            )
+            if not is_valid_img:
+                return False
+            files = {"image": ("image.jpg", content, "image/jpeg")}
             resp = httpx.post(
                 f"{ETSY_API_BASE}/application/shops/{shop_id}/listings/{listing_id}/images",
                 headers=upload_headers, files=files,

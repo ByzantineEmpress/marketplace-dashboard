@@ -137,11 +137,11 @@ class StorageBackendTest(unittest.TestCase):
             storage.save_image(b"data", ext, client=client)
             self.assertEqual(client.calls[0]["ContentType"], expected, ext)
 
-    def test_unknown_extension_falls_back_to_octet_stream(self):
+    def test_unknown_extension_is_rejected(self):
         self._use_s3()
         client = StubS3Client()
-        storage.save_image(b"data", ".xyz", client=client)
-        self.assertEqual(client.calls[0]["ContentType"], "application/octet-stream")
+        with self.assertRaises(storage.StorageError):
+            storage.save_image(b"data", ".xyz", client=client)
 
     def test_custom_public_base_url_is_used(self):
         self._use_s3()

@@ -73,15 +73,71 @@ def delete_user_data(db, user_id: int) -> Dict[str, object]:
         if others == 0:
             sole_team_ids.append(team_id)
 
+    from src.models import ListingGroup
+
     listings_deleted = 0
     join_requests_deleted = 0
 
+    # Shared teams: if the departing user was the last owner, promote the oldest
+    # remaining member to owner and replace/clear Team.created_by_email so no
+    # PII of the deleted user survives GDPR erasure.
+    shared_team_ids = [tid for tid in team_ids if tid not in sole_team_ids]
+    for tid in shared_team_ids:
+        remaining_owners = (
+            db.query(TeamMembership)
+            .filter(
+                TeamMembership.team_id == tid,
+                TeamMembership.user_id != user_id,
+                TeamMembership.role == "owner",
+            )
+            .count()
+        )
+        promoted_email = None
+        if remaining_owners == 0:
+            successor = (
+                db.query(TeamMembership)
+                .filter(
+                    TeamMembership.team_id == tid,
+                    TeamMembership.user_id != user_id,
+                )
+                .order_by(TeamMembership.id)
+                .first()
+            )
+            if successor:
+                successor.role = "owner"
+                succ_user = db.get(User, successor.user_id)
+                if succ_user and succ_user.email:
+                    promoted_email = succ_user.email
+        team_row = db.get(Team, tid)
+        if team_row and user.email and team_row.created_by_email == user.email:
+            team_row.created_by_email = promoted_email
+
     if sole_team_ids:
+        # Collect orphaned group IDs and uploaded image URLs before deleting rows.
+        sole_listings = (
+            db.query(Listing.group_id, Listing.image_url, Listing.images_json)
+            .filter(Listing.team_id.in_(sole_team_ids))
+            .all()
+        )
+        orphan_group_ids = {row[0] for row in sole_listings if row[0] is not None}
+        image_urls = set()
+        for _gid, img_url, imgs in sole_listings:
+            if img_url:
+                image_urls.add(img_url)
+            if isinstance(imgs, list):
+                for u in imgs:
+                    if isinstance(u, str) and u:
+                        image_urls.add(u)
+
         listings_deleted = (
             db.query(Listing)
             .filter(Listing.team_id.in_(sole_team_ids))
             .delete(synchronize_session=False)
         )
+        if orphan_group_ids:
+            db.query(ListingGroup).filter(ListingGroup.id.in_(orphan_group_ids)).delete(
+                synchronize_session=False
+            )
         join_requests_deleted += (
             db.query(TeamJoinRequest)
             .filter(TeamJoinRequest.team_id.in_(sole_team_ids))
@@ -89,6 +145,15 @@ def delete_user_data(db, user_id: int) -> Dict[str, object]:
         )
         db.query(Team).filter(Team.id.in_(sole_team_ids)).delete(
             synchronize_session=False)
+
+        # Best-effort cleanup of local/S3 uploaded images for erased listings.
+        try:
+            from src import storage
+            if hasattr(storage, "delete_image"):
+                for u in image_urls:
+                    storage.delete_image(u)
+        except Exception:
+            pass
 
     memberships_deleted = (
         db.query(TeamMembership)

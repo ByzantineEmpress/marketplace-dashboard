@@ -49,7 +49,7 @@ class SessionTokenStorageTest(unittest.TestCase):
         self.assertEqual(len(stored), 1)
         self.assertNotIn(token, stored, "the bearer token was stored verbatim")
         self.assertEqual(stored[0], auth_sessions.hash_token(token))
-        self.assertTrue(stored[0].startswith("sha256:"))
+        self.assertTrue(stored[0].startswith("hmac-sha256:"))
 
     def test_the_stored_form_is_not_reversible_by_looking_at_it(self):
         """A digest, not an encoding: the token must not be recoverable."""

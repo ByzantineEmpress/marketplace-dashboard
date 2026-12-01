@@ -5,9 +5,13 @@ Supports closet inventory syncing, status tracking, and credential management.
 """
 
 from datetime import datetime
+import re
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 import httpx
+
+_POSHMARK_USER_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 
 from src.adapters.base import MarketplaceAdapter, _cred
 from src.database import SessionLocal
@@ -37,17 +41,20 @@ class PoshmarkAdapter(MarketplaceAdapter):
     def get_authorization_url(self, state: str = "", credentials: dict = None) -> str:
         """Return the Poshmark connection URL."""
         username = _cred(credentials, "username") or config.POSHMARK_USERNAME or "closet"
-        return f"https://poshmark.com/closet/{username}"
+        return f"https://poshmark.com/closet/{quote(username, safe='')}"
 
     def handle_callback(self, code: str, state: str = "", credentials: dict = None,
                         user_id=None) -> Dict[str, Any]:
         """Handle Poshmark connection confirmation."""
-        username = _cred(credentials, "username") or config.POSHMARK_USERNAME or "my_posh_closet"
+        username = (_cred(credentials, "username") or config.POSHMARK_USERNAME or "my_posh_closet").strip()
+        if not _POSHMARK_USER_RE.match(username):
+            return {"success": False, "error": "Invalid Poshmark username"}
         db = SessionLocal()
         try:
             account = self._find_account(db, user_id)
             if not account:
                 account = MarketplaceAccount(
+                    user_id=user_id,
                     platform=self.PLATFORM,
                     shop_name=username,
                     is_connected=True,
@@ -85,9 +92,14 @@ class PoshmarkAdapter(MarketplaceAdapter):
                 )
                 return []
 
+            username = username.strip()
+            if not _POSHMARK_USER_RE.match(username):
+                self.last_error = "Invalid Poshmark closet username."
+                return []
+
             results = []
             try:
-                url = f"https://poshmark.com/vm-rest/users/{username}/posts"
+                url = f"https://poshmark.com/vm-rest/users/{quote(username, safe='')}/posts"
                 headers = {
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
                     "Accept": "application/json",

@@ -105,6 +105,19 @@ def from_display_name() -> str:
 
 def _send_via_smtp(to: str, subject: str, text_body: str,
                    html_body: str = "") -> tuple[bool, str]:
+    import ssl
+    from src.net_security import validate_outbound_host
+
+    host = (config.SMTP_HOST or "").strip()
+    port = int(config.SMTP_PORT)
+    if config.REQUIRE_HTTPS:
+        try:
+            validate_outbound_host(host, port, allow_private=False)
+        except ValueError as exc:
+            return False, f"Invalid SMTP_HOST: {exc}"
+    if config.SMTP_PASSWORD and not config.SMTP_USE_TLS and host not in ("localhost", "127.0.0.1", "::1"):
+        return False, "Refusing to send SMTP credentials without TLS"
+
     message = EmailMessage()
     message["Subject"] = subject
     message["From"] = from_address()
@@ -115,9 +128,9 @@ def _send_via_smtp(to: str, subject: str, text_body: str,
         # else falls back to the plain-text part. Both carry the same links.
         message.add_alternative(html_body, subtype="html")
     try:
-        with smtplib.SMTP(config.SMTP_HOST, int(config.SMTP_PORT), timeout=15) as server:
+        with smtplib.SMTP(host, port, timeout=15) as server:
             if config.SMTP_USE_TLS:
-                server.starttls()
+                server.starttls(context=ssl.create_default_context())
             if config.SMTP_PASSWORD:
                 server.login(config.SMTP_USER, config.SMTP_PASSWORD)
             server.send_message(message)
@@ -196,6 +209,12 @@ def _send_via_http(to: str, subject: str, text_body: str,
         if provider == "generic":
             return False, "MAIL_API_URL is not set for the generic provider"
         return False, f"Unknown MAIL_PROVIDER {provider!r}"
+    if provider == "generic" and config.REQUIRE_HTTPS:
+        from src.net_security import validate_outbound_url
+        try:
+            url = validate_outbound_url(url, allow_http=False, allow_private=False)
+        except ValueError as exc:
+            return False, f"Invalid MAIL_API_URL: {exc}"
     headers = _provider_headers(provider)
     payload = _build_payload(provider, to, subject, text_body, html_body)
     try:
@@ -231,8 +250,12 @@ def send_email(to: str, subject: str, body: str,
     text-only clients and spam filters see. ``html_body`` is optional; pass it
     and the message is sent as multipart/alternative.
     """
-    if not to:
+    if not to or not isinstance(to, str):
         return False, "No recipient address"
+    to = to.strip()
+    if any(ch in to for ch in ("\r", "\n", ",", ";", " ", "\t")) or "@" not in to:
+        return False, "Invalid recipient address"
+    subject = str(subject or "").replace("\r", " ").replace("\n", " ").strip()
 
     if OUTBOX is not None:
         OUTBOX.append({"to": to, "subject": subject, "body": body,
@@ -278,7 +301,7 @@ def _layout(heading: str, paragraphs: list[str], cta_label: str = "",
             'style="margin:24px 0;"><tr><td style="border-radius:8px;background:#4f46e5;">'
             f'<a href="{cta_url}" style="display:inline-block;padding:12px 24px;'
             'font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;">'
-            f"{cta_label}</a></td></tr></table>"
+            f"{_esc(cta_label)}</a></td></tr></table>"
         )
     note = ""
     if footnote:
@@ -292,7 +315,7 @@ def _layout(heading: str, paragraphs: list[str], cta_label: str = "",
 <tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background:#ffffff;border-radius:12px;padding:32px;">
 <tr><td style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-<h1 style="margin:0 0 20px;font-size:20px;line-height:1.3;color:#111827;">{heading}</h1>
+<h1 style="margin:0 0 20px;font-size:20px;line-height:1.3;color:#111827;">{_esc(heading)}</h1>
 {"".join(blocks)}
 {button}
 {note}
@@ -353,11 +376,11 @@ def send_test_email(to: str) -> tuple[bool, str]:
     html = _layout(
         heading="Test email",
         paragraphs=[
-            f"This is a test message from {config.APP_NAME}.",
+            f"This is a test message from {_esc(config.APP_NAME)}.",
             "If you're reading it, outbound email is configured correctly and "
             "signup confirmation emails will be delivered.",
         ],
-        footnote=f"Sent from {from_address()}<br>Delivered via {delivered_by}",
+        footnote=f"Sent from {_esc(from_address())}<br>Delivered via {_esc(delivered_by)}",
     )
     return send_email(to, f"{config.APP_NAME} test email", text, html)
 

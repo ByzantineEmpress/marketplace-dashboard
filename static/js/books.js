@@ -775,10 +775,11 @@
                     // publishing failed. Saying so is what stops the seller hunting
                     // for a listing that was never created.
                     if (data.created) {
+                        var safeDraftUrl = isSafeUrl(data.draft_url) ? data.draft_url : "/books/drafts";
                         result.className = "bp-result bp-result--fail";
-                        result.innerHTML = data.error
+                        result.innerHTML = escapeHtml(data.error)
                             + "<br>It is on your "
-                            + '<a href="' + (data.draft_url || "/books/drafts") + '">'
+                            + '<a href="' + escapeHtml(safeDraftUrl) + '">'
                             + "book drafts</a> page.";
                     } else {
                         result.className = "bp-result bp-result--fail";
@@ -786,10 +787,11 @@
                     }
                     return;
                 }
+                var safeItemUrl = isSafeUrl(data.url) ? data.url : "";
                 result.className = "bp-result bp-result--ok";
                 result.innerHTML = "Live on eBay &mdash; listing <strong>"
-                    + data.listing_id + "</strong>." +
-                    (data.url ? '<br><a href="' + data.url + '" target="_blank" '
+                    + escapeHtml(data.listing_id) + "</strong>." +
+                    (safeItemUrl ? '<br><a href="' + escapeHtml(safeItemUrl) + '" target="_blank" '
                                 + 'rel="noopener">View it on eBay \u2192</a>' : "");
                 // Clear the form for the next book, keeping the confirmation.
                 stashResult(result.innerHTML, "ok");
@@ -831,16 +833,17 @@
                 // offers created through the Inventory API, so sending the seller
                 // there showed them a page without their new draft on it, which
                 // read as "nothing happened".
+                var safeCreatedDraftUrl = isSafeUrl(out.data.draft_url) ? out.data.draft_url : "/books/drafts";
                 result.innerHTML =
-                    "Draft created — offer <strong>" + out.data.offer_id +
-                    "</strong> (status " + out.data.status + ").<br>" +
+                    "Draft created — offer <strong>" + escapeHtml(out.data.offer_id) +
+                    "</strong> (status " + escapeHtml(out.data.status) + ").<br>" +
                     "Nothing is on sale yet. " +
-                    '<a href="' + out.data.draft_url + '">Open your book drafts →</a>' +
+                    '<a href="' + escapeHtml(safeCreatedDraftUrl) + '">Open your book drafts →</a>' +
                     "<br><span class=\"bp-hint\">eBay's own drafts page does not list "
                     + "these, so they are kept on the drafts page instead.</span>";
                 // It opens too, so the draft is not left to be hunted for. The
                 // List a Book tab stays where it is, ready for the next book.
-                window.open(out.data.draft_url, "_blank", "noopener");
+                window.open(safeCreatedDraftUrl, "_blank", "noopener");
                 // Clearing here too: the next action after a draft is another book,
                 // and a form that keeps the last one is how the wrong ISBN ends up on
                 // the next listing.

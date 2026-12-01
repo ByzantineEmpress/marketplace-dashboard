@@ -579,7 +579,7 @@ class eBayAdapter(MarketplaceAdapter):
             raise RuntimeError("eBay accepted the offer but returned no offer id.")
 
         publish_resp = httpx.post(
-            f"{EBAY_API_BASE}/sell/inventory/v1/offer/{offer_id}/publish",
+            f"{EBAY_API_BASE}/sell/inventory/v1/offer/{quote(str(offer_id), safe='')}/publish",
             headers=headers, timeout=60,
         )
         if publish_resp.status_code not in (200, 201):
@@ -761,7 +761,7 @@ class eBayAdapter(MarketplaceAdapter):
         that fails because one offer in eighty was unreadable.
         """
         try:
-            resp = httpx.get(f"{base}/offer/{offer_id}", headers=headers, timeout=40)
+            resp = httpx.get(f"{base}/offer/{quote(str(offer_id), safe='')}", headers=headers, timeout=40)
             if resp.status_code == 200:
                 return resp.json() or fallback
         except Exception:
@@ -1036,7 +1036,7 @@ class eBayAdapter(MarketplaceAdapter):
         resp = None
         for attempt in range(1, self.PUBLISH_RETRY_ATTEMPTS + 1):
             resp = httpx.post(
-                f"{EBAY_API_BASE}/sell/inventory/v1/offer/{offer_id}/publish",
+                f"{EBAY_API_BASE}/sell/inventory/v1/offer/{quote(str(offer_id), safe='')}/publish",
                 headers=headers, timeout=90)
             if resp.status_code in (200, 201):
                 break
@@ -1065,7 +1065,7 @@ class eBayAdapter(MarketplaceAdapter):
         """
         headers = self._inventory_headers(token, marketplace)
         base = f"{EBAY_API_BASE}/sell/inventory/v1"
-        resp = httpx.delete(f"{base}/offer/{offer_id}", headers=headers, timeout=40)
+        resp = httpx.delete(f"{base}/offer/{quote(str(offer_id), safe='')}", headers=headers, timeout=40)
         if resp.status_code not in (200, 204):
             raise RuntimeError(self._inventory_error(
                 "eBay refused to delete the draft", resp))
@@ -1114,7 +1114,7 @@ class eBayAdapter(MarketplaceAdapter):
         headers = self._inventory_headers(token, marketplace)
         base = f"{EBAY_API_BASE}/sell/inventory/v1"
 
-        offer_resp = httpx.get(f"{base}/offer/{offer_id}", headers=headers, timeout=40)
+        offer_resp = httpx.get(f"{base}/offer/{quote(str(offer_id), safe='')}", headers=headers, timeout=40)
         if offer_resp.status_code != 200:
             raise RuntimeError(self._inventory_error(
                 "Could not read that draft", offer_resp))
@@ -1239,7 +1239,7 @@ class eBayAdapter(MarketplaceAdapter):
 
         if any(k in changes for k in
                ("price", "currency", "quantity", "category_id", "description")):
-            offer_resp = httpx.get(f"{base}/offer/{offer_id}", headers=headers,
+            offer_resp = httpx.get(f"{base}/offer/{quote(str(offer_id), safe='')}", headers=headers,
                                    timeout=40)
             if offer_resp.status_code != 200:
                 raise RuntimeError(self._inventory_error(
@@ -1265,7 +1265,7 @@ class eBayAdapter(MarketplaceAdapter):
                 # reach both or the page would show one and eBay the other.
                 offer["listingDescription"] = changes.get("description") or ""
 
-            saved = httpx.put(f"{base}/offer/{offer_id}", headers=headers,
+            saved = httpx.put(f"{base}/offer/{quote(str(offer_id), safe='')}", headers=headers,
                               json=offer, timeout=60)
             if saved.status_code not in (200, 204):
                 raise RuntimeError(self._inventory_error(
@@ -1802,9 +1802,19 @@ class eBayAdapter(MarketplaceAdapter):
         from defusedxml import ElementTree as ET
 
         items = []
+        max_uncompressed = 50 * 1024 * 1024  # 50 MB cap against ZIP bombs
         try:
-            z = zipfile.ZipFile(io.BytesIO(data))
-            xml_bytes = z.read(z.namelist()[0])
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                names = z.namelist()
+                if not names:
+                    return []
+                info = z.getinfo(names[0])
+                if info.file_size > max_uncompressed:
+                    return []
+                with z.open(info) as zf:
+                    xml_bytes = zf.read(max_uncompressed + 1)
+                if len(xml_bytes) > max_uncompressed:
+                    return []
             root = ET.fromstring(xml_bytes)
         except Exception:
             return []
@@ -2315,11 +2325,13 @@ class eBayAdapter(MarketplaceAdapter):
             "EBAY_US": "0", "EBAY_CA": "2", "EBAY_GB": "3", "EBAY_AU": "15",
             "EBAY_DE": "77", "EBAY_FR": "71", "EBAY_IT": "101",
         }
+        from xml.sax.saxutils import escape as _xml_escape
+
         site_id = site_ids.get(marketplace, "0")
         xml = (
             '<?xml version="1.0" encoding="utf-8"?>'
             '<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
-            f"<ItemID>{item_id}</ItemID><IncludeWatchCount>true</IncludeWatchCount>"
+            f"<ItemID>{_xml_escape(str(item_id))}</ItemID><IncludeWatchCount>true</IncludeWatchCount>"
             "</GetItemRequest>"
         )
         try:

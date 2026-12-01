@@ -6,67 +6,32 @@ the Python/FastAPI bootstrap). Everything else lives in SQLite.
 """
 
 from datetime import datetime
-from cryptography.fernet import Fernet
 
 from sqlalchemy import Column, Integer, String, Text, Boolean, DateTime, JSON, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import declarative_base
 
+from src import secrets_crypto
 from src.database import Base
 from src.db_crypto import EncryptedText
 
 Base  # keep reference for linters
 
-# Global Fernet instance — key derived from a secret + per-instance random salt
-_fernet = None
-
-
-def get_fernet():
-    """Return the Fernet instance for symmetric encryption.
-
-    Key is built from:
-    1. A random per-install salt stored in DB (if available)
-    2. The Fernet key is then derived and cached for the process lifetime.
-    """
-    global _fernet
-    if _fernet is None:
-        # Try to load from settings if already saved
-        try:
-            from src.database import SessionLocal
-            from src.models import AppSettings
-            db = SessionLocal()
-            try:
-                s = db.query(AppSettings).first()
-                if s and s.encryption_key:
-                    _fernet = Fernet(s.encryption_key.encode())
-                else:
-                    key = Fernet.generate_key()
-                    if s is None:
-                        s = AppSettings()
-                        db.add(s)
-                    s.encryption_key = key.decode()
-                    db.commit()
-                    _fernet = Fernet(key)
-            finally:
-                db.close()
-        except Exception:
-            _fernet = Fernet(Fernet.generate_key())
-    return _fernet
-
 
 def encrypt_value(value: str) -> str:
-    """Encrypt a string value with Fernet symmetric encryption."""
+    """Encrypt a string value with AES-256-GCM (via ``src.secrets_crypto``).
+
+    Never stores the encryption key in the database.
+    """
     if not value:
         return ""
-    f = get_fernet()
-    return f.encrypt(value.encode()).decode()
+    return secrets_crypto.encrypt(value) or ""
 
 
 def decrypt_value(encrypted: str) -> str:
-    """Decrypt an Fernet-encrypted string."""
+    """Decrypt a value encrypted by :func:`encrypt_value`."""
     if not encrypted:
         return ""
-    f = get_fernet()
-    return f.decrypt(encrypted.encode()).decode()
+    return secrets_crypto.decrypt(encrypted) or ""
 
 
 # ------------------------------------------------------------------ #
@@ -711,7 +676,7 @@ class AuthSession(Base):
     __tablename__ = "auth_sessions"
 
     id = Column(Integer, primary_key=True, index=True)
-    token = Column(String(64), unique=True, nullable=False, index=True)
+    token = Column(String(128), unique=True, nullable=False, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     expires_at = Column(DateTime, nullable=False)

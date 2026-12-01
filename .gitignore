@@ -1,5 +1,11 @@
-# Environment Variables
+# Environment Variables & Secrets
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+nginx/ssl/
+data/
 
 # Python
 __pycache__/

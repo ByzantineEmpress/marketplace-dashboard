@@ -114,7 +114,7 @@ class KeyStorageTest(unittest.TestCase):
         ), {"uid": self.user.id}).fetchone()
         self.assertIsNotNone(row, "the key was not stored")
         self.assertNotIn(FAKE_KEY, row[0])
-        self.assertTrue(row[0].startswith("enc:v2:"),
+        self.assertTrue(row[0].startswith("enc:v3:"),
                         f"not encrypted with the current scheme: {row[0][:12]}")
 
     def test_it_is_stored_per_user(self):

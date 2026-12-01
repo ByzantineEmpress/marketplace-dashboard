@@ -76,8 +76,11 @@ variable "ssh_allowed_cidrs" {
   default     = []
 
   validation {
-    condition     = !contains(var.ssh_allowed_cidrs, "0.0.0.0/0")
-    error_message = "Refusing to open SSH to the entire internet. Pass your own address as <ip>/32."
+    condition = alltrue([
+      for c in var.ssh_allowed_cidrs :
+      can(regex("/(32|128)$", c)) && c != "0.0.0.0/0" && c != "::/0"
+    ])
+    error_message = "Refusing broad SSH CIDR. Pass explicit host addresses as <ipv4>/32 or <ipv6>/128."
   }
 }
 
@@ -125,6 +128,11 @@ variable "deploy_version" {
   EOT
   type        = string
   default     = "v1"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._/-]{1,64}$", var.deploy_version))
+    error_message = "deploy_version must contain only letters, digits, '.', '_', '/', or '-'."
+  }
 }
 
 variable "deploy_on_apply" {
@@ -146,6 +154,11 @@ variable "branch" {
   description = "Git branch the instance checks out and updates from."
   type        = string
   default     = "main"
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9._/-]{1,128}$", var.branch))
+    error_message = "branch must contain only letters, digits, '.', '_', '/', or '-'."
+  }
 }
 
 # ─── Cloudflare ───────────────────────────────────────────────────────────────

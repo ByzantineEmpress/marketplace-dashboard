@@ -1,10 +1,21 @@
 # Keep secrets and local state out of the image, and keep the build context
 # small. Anything not listed here is sent to the daemon as build context.
 
-# Secrets — never bake these into an image
+# Secrets & infrastructure state — never bake these into an image
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.crt
+*.p12
+nginx/ssl/
+terraform/
+*.tfstate*
+*.tfvars
+deploy/
+.github/
+static/uploads/
 
 # VCS
 .git

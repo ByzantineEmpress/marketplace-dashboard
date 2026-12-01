@@ -87,11 +87,45 @@ class DeletionEndpointTest(unittest.TestCase):
         cls._cm.__exit__(None, None, None)
 
     def setUp(self):
+        import base64
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+
         self.original_token = config.EBAY_VERIFICATION_TOKEN
         config.EBAY_VERIFICATION_TOKEN = "test-token-123"
 
+        self._priv_key = ec.generate_private_key(ec.SECP256R1())
+        pub_pem = self._priv_key.public_key().public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        ).decode("ascii")
+        self._test_kid = "test-kid-1"
+        ebay_notifications._PUBLIC_KEY_CACHE[self._test_kid] = pub_pem
+        self._b64 = base64
+        self._hashes = hashes
+        self._ec = ec
+
+    def _signed_post(self, body_bytes: bytes):
+        sig = self._priv_key.sign(body_bytes, self._ec.ECDSA(self._hashes.SHA256()))
+        header_obj = {
+            "alg": "ecdsa",
+            "kid": self._test_kid,
+            "signature": self._b64.b64encode(sig).decode("ascii"),
+            "digest": "SHA256",
+        }
+        sig_header = self._b64.b64encode(json.dumps(header_obj).encode("utf-8")).decode("ascii")
+        return self.client.post(
+            "/api/ebay/account-deletion",
+            content=body_bytes,
+            headers={
+                "Content-Type": "application/json",
+                "X-EBAY-SIGNATURE": sig_header,
+            },
+        )
+
     def tearDown(self):
         config.EBAY_VERIFICATION_TOKEN = self.original_token
+        ebay_notifications._PUBLIC_KEY_CACHE.pop("test-kid-1", None)
 
     def test_get_returns_the_challenge_response(self):
         challenge = "abc123"
@@ -122,7 +156,7 @@ class DeletionEndpointTest(unittest.TestCase):
 
         eBay must still get its 2xx or it retries, so the reply is unchanged.
         """
-        res = self.client.post("/api/ebay/account-deletion", json={
+        body = json.dumps({
             "metadata": {"topic": "MARKETPLACE_ACCOUNT_DELETION",
                          "schemaVersion": "1.0"},
             "notification": {
@@ -130,7 +164,8 @@ class DeletionEndpointTest(unittest.TestCase):
                 "eventDate": "2025-01-01T00:00:00Z",
                 "data": {"username": "someone-else", "userId": "u-someone-else"},
             },
-        })
+        }).encode("utf-8")
+        res = self._signed_post(body)
         self.assertEqual(res.status_code, 200)
 
         from src.models import EbayAccountDeletion
@@ -156,14 +191,15 @@ class DeletionEndpointTest(unittest.TestCase):
         finally:
             db.close()
 
-        res = self.client.post("/api/ebay/account-deletion", json={
+        body = json.dumps({
             "metadata": {"topic": "MARKETPLACE_ACCOUNT_DELETION", "schemaVersion": "1.0"},
             "notification": {
                 "notificationId": "n-test",
                 "eventDate": "2025-01-01T00:00:00Z",
                 "data": {"username": username, "userId": user_id},
             },
-        })
+        }).encode("utf-8")
+        res = self._signed_post(body)
         self.assertEqual(res.status_code, 200)
 
         from src.models import EbayAccountDeletion
@@ -180,13 +216,17 @@ class DeletionEndpointTest(unittest.TestCase):
             db.close()
 
     def test_post_malformed_body_still_acknowledges(self):
-        """eBay retries non-2xx; a bad body must not cause a retry storm."""
-        res = self.client.post(
-            "/api/ebay/account-deletion",
-            content=b"this is not json",
-            headers={"Content-Type": "application/json"},
-        )
+        """eBay retries non-2xx; a signed bad body must not cause a retry storm."""
+        res = self._signed_post(b"this is not json")
         self.assertEqual(res.status_code, 200)
+
+    def test_post_rejects_unsigned_or_forged_notification(self):
+        """Unsigned POSTs must be rejected with 412 and never delete accounts."""
+        res = self.client.post("/api/ebay/account-deletion", json={
+            "metadata": {"topic": "MARKETPLACE_ACCOUNT_DELETION"},
+            "notification": {"notificationId": "n-forged", "data": {"username": "victim"}},
+        })
+        self.assertEqual(res.status_code, 412)
 
     def test_post_disconnects_a_matching_ebay_account(self):
         db = SessionLocal()
@@ -203,13 +243,14 @@ class DeletionEndpointTest(unittest.TestCase):
         db.commit()
         db.close()
 
-        res = self.client.post("/api/ebay/account-deletion", json={
+        body = json.dumps({
             "metadata": {"topic": "MARKETPLACE_ACCOUNT_DELETION"},
             "notification": {
                 "notificationId": "n-match",
                 "data": {"username": "deleted_user", "userId": "u-deleted"},
             },
-        })
+        }).encode("utf-8")
+        res = self._signed_post(body)
         self.assertEqual(res.status_code, 200)
 
         db = SessionLocal()

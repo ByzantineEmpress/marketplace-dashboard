@@ -31,9 +31,15 @@ def backend() -> str:
     return "local"
 
 
+ALLOWED_IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"})
+
+
 def build_object_key(extension: str) -> str:
-    """A collision-resistant, attacker-independent object name."""
-    return f"{uuid.uuid4().hex[:12]}{extension}"
+    """A 128-bit random, attacker-independent object name."""
+    ext = (extension or "").lower().strip()
+    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+        raise StorageError(f"Unsupported image extension: {extension!r}")
+    return f"{uuid.uuid4().hex}{ext}"
 
 
 # ------------------------------------------------------------------ #
@@ -150,6 +156,47 @@ def is_local_url(url: str) -> bool:
 
 
 def local_path_for(url: str) -> str:
-    """Resolve a /static/uploads/... URL to an absolute path on disk."""
-    name = url[len(LOCAL_URL_PREFIX):]
-    return os.path.realpath(os.path.join(uploads_dir(), os.path.basename(name)))
+    """Resolve a /static/uploads/... URL to an absolute path on disk.
+
+    Enforces realpath containment inside ``uploads_dir()`` against symlinks or
+    traversal.
+    """
+    if not is_local_url(url):
+        raise StorageError("Not a local upload URL")
+    directory = uploads_dir()
+    name = os.path.basename(url[len(LOCAL_URL_PREFIX):])
+    dest = os.path.realpath(os.path.join(directory, name))
+    if not dest.startswith(directory + os.sep):
+        raise StorageError("Invalid file path")
+    return dest
+
+
+def delete_image(url: str, client=None) -> bool:
+    """Best-effort delete of an uploaded image (local or S3) when its listing
+    or owning account is erased."""
+    if not url or not isinstance(url, str):
+        return False
+    if is_local_url(url):
+        try:
+            path = local_path_for(url)
+            if os.path.isfile(path):
+                os.remove(path)
+                return True
+        except Exception:
+            return False
+        return False
+    if backend() == "s3" and config.S3_BUCKET:
+        base = (config.S3_PUBLIC_BASE_URL or "").rstrip("/")
+        key = ""
+        if base and url.startswith(base + "/"):
+            key = url[len(base) + 1:]
+        elif f"{config.S3_BUCKET}.s3." in url and ".amazonaws.com/" in url:
+            key = url.split(".amazonaws.com/", 1)[1]
+        if key and "/" not in key:
+            try:
+                c = client or _s3_client()
+                c.delete_object(Bucket=config.S3_BUCKET, Key=key)
+                return True
+            except Exception:
+                return False
+    return False

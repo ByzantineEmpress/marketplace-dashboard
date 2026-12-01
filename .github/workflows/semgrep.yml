@@ -72,9 +72,16 @@ jobs:
         --config p/sql-injection
         --config p/command-injection
         --config p/xss
+        --config p/dockerfile
+        --config p/docker-compose
+        --config p/terraform
+        --config p/nginx
+        --config p/github-actions
 
     steps:
       - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@82c7e631bb3cdc910f68e0081d67478d79c6982d # v5.1.0

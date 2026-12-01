@@ -17,16 +17,9 @@ cryptography==50.0.1
 # report and the Trading API GetItem response). The stdlib parser expands
 # entities, so a hostile or corrupted response could be an XML bomb.
 defusedxml==0.7.1
-# bcrypt is used DIRECTLY by src/auth_passwords.py for password hashing.
+# bcrypt is retained for transparent verification of legacy $2b$ hashes;
+# all new passwords use Argon2id natively via cryptography 50.0.1.
 bcrypt==5.0.0
-# python-jose[cryptography] — not imported by current code yet; the [cryptography]
-# extra in 0.6.x pulls in pycrypto (needs MSVC to build on Windows). Uncomment
-# once an adapter needs JWT decoding:
-# python-jose[cryptography]==0.6.2
-# passlib is NOT used anywhere: passlib 1.7.4 reads bcrypt.__about__.__version__,
-# which bcrypt 4.1+ removed, so any passlib call raises on this environment.
-# Kept only for backwards compatibility with older installs.
-passlib[bcrypt]==1.7.4
 
 # Environment variables
 python-dotenv==1.2.3

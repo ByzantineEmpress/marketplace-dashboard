@@ -118,7 +118,7 @@ def _open_library(isbn: str) -> Dict[str, Any]:
         authors = []
         for entry in data.get("authors") or []:
             key = (entry or {}).get("key")
-            if not key:
+            if not isinstance(key, str) or not re.fullmatch(r"/authors/[A-Za-z0-9_-]+", key):
                 continue
             try:
                 a = httpx.get(f"{OPEN_LIBRARY}{key}.json", timeout=20)
@@ -147,7 +147,7 @@ def _open_library(isbn: str) -> Dict[str, Any]:
         works = data.get("works") or []
         if works:
             wkey = (works[0] or {}).get("key")
-            if wkey:
+            if isinstance(wkey, str) and re.fullmatch(r"/works/[A-Za-z0-9_-]+", wkey):
                 try:
                     w = httpx.get(f"{OPEN_LIBRARY}{wkey}.json", timeout=25)
                     if w.status_code == 200:
@@ -513,13 +513,18 @@ def isbn_from_image(data: bytes) -> Dict[str, Any]:
         return result
 
     # 1. Barcode.
+    _MAX_PIXELS = 25_000_000
+    _MAX_DIM = 4096
     try:
         import io as _io
 
         import zxingcpp
         from PIL import Image
 
+        Image.MAX_IMAGE_PIXELS = _MAX_PIXELS
         image = Image.open(_io.BytesIO(data))
+        if image.width > _MAX_DIM or image.height > _MAX_DIM:
+            image.thumbnail((_MAX_DIM, _MAX_DIM))
         for barcode in zxingcpp.read_barcodes(image) or []:
             text = (getattr(barcode, "text", "") or "").strip()
             if not text:
@@ -544,12 +549,17 @@ def isbn_from_image(data: bytes) -> Dict[str, Any]:
         import pytesseract
         from PIL import Image
 
-        image = Image.open(_io.BytesIO(data)).convert("L")
+        Image.MAX_IMAGE_PIXELS = _MAX_PIXELS
+        raw_img = Image.open(_io.BytesIO(data))
+        if raw_img.width > _MAX_DIM or raw_img.height > _MAX_DIM:
+            raw_img.thumbnail((_MAX_DIM, _MAX_DIM))
+        image = raw_img.convert("L")
         # Enlarged and greyscaled: tesseract does markedly better on a small ISBN
-        # string that has been scaled up than on the raw photo.
-        if min(image.size) < 1000:
+        # string that has been scaled up than on the raw photo — cap output size
+        # so an extreme aspect-ratio image cannot allocate hundreds of megapixels.
+        if min(image.size) < 1000 and max(image.size) * 2 <= _MAX_DIM:
             image = image.resize((image.width * 2, image.height * 2))
-        text = pytesseract.image_to_string(image, config="--psm 6")
+        text = pytesseract.image_to_string(image, config="--psm 6", timeout=15)
         result["raw_text"] = text[:2000]
 
         # _candidates_from_text already offers a confusion-corrected variant of
