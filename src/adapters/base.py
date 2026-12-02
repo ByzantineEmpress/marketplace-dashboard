@@ -575,27 +575,32 @@ class MarketplaceAdapter(ABC):
                     if order_id and not existing.order_id:
                         existing.order_id = str(order_id)
 
-                    if not existing.economics_manual_override:
-                        if price_cents:
-                            existing.price_cents = price_cents
-                            existing.price_raw = f"{currency} {price_cents / 100:.2f}"
-                            existing.currency = currency
-                        if original_price_cents:
-                            existing.original_price_cents = original_price_cents
-                        if discount_cents:
-                            existing.discount_cents = discount_cents
-                        if fees_cents:
-                            existing.fees_cents = fees_cents
-                        if ad_fees_cents:
-                            existing.ad_fees_cents = ad_fees_cents
-                        if shipping_charged_cents:
-                            existing.shipping_charged_cents = shipping_charged_cents
-                        if net_payout_cents:
-                            existing.net_payout_cents = net_payout_cents
-                        if shipping_cost_cents:
-                            existing.shipping_cost_cents = shipping_cost_cents
-                        if refund_cents:
-                            existing.refund_cents = refund_cents
+                    # Authoritative figures from the marketplace always win once
+                    # reported (e.g. a postpaid eBay shipping label that posts
+                    # days later overwrites a temporary manual estimate). Fields
+                    # not yet reported (0) leave any manual entry intact until
+                    # the marketplace posts the real figure.
+                    if price_cents:
+                        existing.price_cents = price_cents
+                        existing.price_raw = f"{currency} {price_cents / 100:.2f}"
+                        existing.currency = currency
+                    if original_price_cents:
+                        existing.original_price_cents = original_price_cents
+                    if discount_cents:
+                        existing.discount_cents = discount_cents
+                    if fees_cents:
+                        existing.fees_cents = fees_cents
+                    if ad_fees_cents:
+                        existing.ad_fees_cents = ad_fees_cents
+                    if shipping_charged_cents:
+                        existing.shipping_charged_cents = shipping_charged_cents
+                    if net_payout_cents:
+                        existing.net_payout_cents = net_payout_cents
+                    if shipping_cost_cents:
+                        existing.shipping_cost_cents = shipping_cost_cents
+                        existing.economics_manual_override = False
+                    if refund_cents:
+                        existing.refund_cents = refund_cents
 
                     if title and (
                         not existing.title
