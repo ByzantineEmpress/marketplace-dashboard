@@ -50,6 +50,52 @@
     });
 })();
 
+/* --- Mobile Bottom Tab Bar active state --- */
+(function () {
+    const bar = document.getElementById("mobile-tabbar");
+    if (!bar) return;
+    const path = window.location.pathname || "/";
+    const tabs = bar.querySelectorAll(".mobile-tab[data-path]");
+    tabs.forEach(function (tab) {
+        const target = tab.getAttribute("data-path");
+        const isMatch = target === "/books/drafts"
+            ? path.startsWith("/books/drafts")
+            : (target === "/books" ? path === "/books" : path.startsWith(target));
+        tab.classList.toggle("is-active", isMatch);
+    });
+})();
+
+/* --- Tabbed Admin navigation --- */
+(function () {
+    const tabBar = document.querySelector(".admin-tabs");
+    if (!tabBar) return;
+    const tabs = Array.from(tabBar.querySelectorAll(".admin-tab[data-tab]"));
+    const panels = Array.from(document.querySelectorAll(".admin-panel[data-panel]"));
+    if (!tabs.length || !panels.length) return;
+
+    function activate(tabName) {
+        tabs.forEach(function (t) {
+            const active = t.getAttribute("data-tab") === tabName;
+            t.classList.toggle("is-active", active);
+            t.setAttribute("aria-selected", active ? "true" : "false");
+        });
+        panels.forEach(function (p) {
+            const active = p.getAttribute("data-panel") === tabName;
+            if (active) {
+                p.removeAttribute("hidden");
+            } else {
+                p.setAttribute("hidden", "");
+            }
+        });
+    }
+
+    tabs.forEach(function (t) {
+        t.addEventListener("click", function () {
+            activate(t.getAttribute("data-tab"));
+        });
+    });
+})();
+
 /* --- Theme toggle (Dark / Light / Auto) --- */
 (function () {
     const toggleBtn = document.getElementById("theme-toggle");

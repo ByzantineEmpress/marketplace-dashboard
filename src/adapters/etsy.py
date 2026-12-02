@@ -708,29 +708,39 @@ class EtsyAdapter(MarketplaceAdapter):
         basis = sum(totals) or 1
 
         shipping_total = int((receipt.get("total_shipping_cost") or {}).get("amount") or 0)
+        discount_total = abs(int((receipt.get("discount_amt") or {}).get("amount") or 0))
 
         sales = []
         fee_left, ship_left, payout_left = fees_cents, shipping_total, payout_cents
-        label_left = label_cents
+        label_left, disc_left = label_cents, discount_total
         for index, (line, line_total) in enumerate(zip(lines, totals)):
             last = index == len(lines) - 1
             if last:
-                fee, ship, payout, label = fee_left, ship_left, payout_left, label_left
+                fee, ship, payout, label, disc = (
+                    fee_left, ship_left, payout_left, label_left, disc_left
+                )
             else:
                 share = line_total / basis
                 fee = int(round(fees_cents * share))
                 ship = int(round(shipping_total * share))
                 payout = int(round(payout_cents * share))
                 label = int(round(label_cents * share))
+                disc = int(round(discount_total * share))
                 fee_left -= fee
                 ship_left -= ship
                 payout_left -= payout
                 label_left -= label
+                disc_left -= disc
+
+            disc = min(line_total, max(0, disc))
+            actual_price = max(0, line_total - disc)
 
             sales.append({
                 "platform_listing_id": str(line.get("listing_id")),
                 "title": line.get("title") or "",
-                "price_cents": line_total,
+                "price_cents": actual_price,
+                "original_price_cents": line_total if disc > 0 else 0,
+                "discount_cents": disc,
                 "currency": currency,
                 "sold_at": sold_at,
                 "quantity": int(line.get("quantity") or 1),

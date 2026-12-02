@@ -1,161 +1,201 @@
-{# Dashboard page — the main listing view.
-
-   Displays a grid of listing cards with filtering, search, and pagination. #}
+{# Dashboard page — unified Midnight Glass reselling command center. #}
 {% extends "base.html" %}
 
 {% block content %}
 <div class="dashboard">
-    {# The dashboard was an island: it linked to no other page at all, so the only
-       way anywhere was the navigation bar. These are the three things you actually
-       do next, and they belong on the page you land on. #}
-    <div class="quick-actions">
-        <a href="/books" class="btn btn--primary">List a Book</a>
-        <a href="/books/drafts" class="btn btn--outline">Book Drafts</a>
-        <a href="/marketplace-settings" class="btn btn--outline">My Accounts</a>
+    <!-- Hero Command Header -->
+    <header class="dash-hero">
+        <div class="dash-hero-text">
+            <span class="hero-eyebrow">Command Center</span>
+            <h1 class="hero-title">Inventory &amp; Profit</h1>
+        </div>
+        <div class="dash-hero-actions">
+            <a href="/books" class="btn btn--sm btn--outline">List a Book</a>
+            <a href="/books/drafts" class="btn btn--sm btn--outline">Book Drafts</a>
+            <a href="/marketplace-settings" class="btn btn--sm btn--outline">My Accounts</a>
+            <button type="button" class="btn btn--secondary" id="sync-all-btn" title="Pull new listings, sales, discounts, fees &amp; shipping labels from every connected marketplace">
+                <svg class="btn-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                <span>Sync All</span>
+            </button>
+            <button type="button" class="btn btn--primary" id="add-manual-listing-btn">
+                <svg class="btn-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>Add Listing / Sale</span>
+            </button>
+        </div>
+    </header>
+
+    <!-- Connector / Sync Warning Banner (shown dynamically if Finances API needs reconnect, etc.) -->
+    <div id="sync-warning-banner" class="sync-warning-banner" hidden>
+        <svg class="sync-warning-banner__icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <div class="sync-warning-banner__body" id="sync-warning-text"></div>
+        <button type="button" class="sync-warning-banner__close" id="sync-warning-close" aria-label="Dismiss warning">&times;</button>
     </div>
 
-    <!-- Metrics header & time filter -->
-    <div class="metrics-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 10px;">
-        <div style="display: flex; align-items: center; gap: 8px;">
-            <h3 style="margin: 0; font-size: 15px; font-weight: 650; color: var(--text);">📊 Performance &amp; Inventory Overview</h3>
-            <span id="metrics-period-badge" style="font-size: 11.5px; font-weight: 500; color: var(--text-muted); background: var(--bg-elevated); border: 1px solid var(--border); padding: 2px 9px; border-radius: 999px;">All Time</span>
-        </div>
-        <div class="metrics-filter-group" id="metrics-filter-group" style="display: flex; gap: 4px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 8px; padding: 3px;">
-            <button type="button" class="metrics-filter-btn" id="metrics-btn-7d" data-days="7">7 Days</button>
-            <button type="button" class="metrics-filter-btn" id="metrics-btn-30d" data-days="30">30 Days</button>
-            <button type="button" class="metrics-filter-btn is-active" id="metrics-btn-all" data-days="all">All Time</button>
-        </div>
-    </div>
-
-    <!-- Stats bar -->
-    <div class="stats-bar" id="stats-bar">
-        <div class="stat stat--active">
-            <span class="stat-number" id="stat-active">—</span>
-            <span class="stat-label">Active</span>
-        </div>
-        <div class="stat stat--sold">
-            <span class="stat-number" id="stat-sold">—</span>
-            <span class="stat-label">Sold</span>
-        </div>
-        <!-- What the items actually sold for, before the marketplaces took
-             anything. Paired with Net Sales, which is what arrived. -->
-        <div class="stat stat--gross">
-            <span class="stat-number" id="stat-gross">$&mdash; CAD</span>
-            <span class="stat-label">Gross Sales</span>
-        </div>
-        <div class="stat stat--net">
-            <span class="stat-number" id="stat-net">$&mdash; CAD</span>
-            <span class="stat-label" title="Item prices less marketplace fees. Postage buyers paid is not sales, so it is not counted here; it reaches the bottom line through Realized Profit.">Net Sales (gross less fees)</span>
-        </div>
-        <div class="stat stat--value">
-            <span class="stat-number" id="stat-value">$— CAD</span>
-            <span class="stat-label">Active Value</span>
-        </div>
-        <div class="stat stat--cost">
-            <span class="stat-number" id="stat-cost">$— CAD</span>
-            <span class="stat-label">Active Cost (COGS)</span>
-        </div>
-        <div class="stat stat--profit">
-            <span class="stat-number" id="stat-profit">$— CAD</span>
-            <span class="stat-label">Realized Profit</span>
-        </div>
-        <div class="stat stat--total">
-            <span class="stat-number" id="stat-total">—</span>
-            <span class="stat-label">Total Listings</span>
-        </div>
-    </div>
-
-    <!-- Performance & Sales Timeline Chart -->
-    <div class="metrics-chart-card" id="metrics-chart-card">
-        <div class="metrics-chart-header">
-            <div class="metrics-chart-title">
-                <span class="metrics-chart-icon">📈</span>
-                <span id="chart-title-text">Revenue &amp; Realized Profit Trend</span>
-                <span id="chart-period-subtitle" class="chart-subtitle">(All Time)</span>
+    <!-- Performance & Inventory Overview -->
+    <section class="metrics-section metrics-collapsible" id="metrics-collapsible">
+        <div class="metrics-header-bar">
+            <div class="metrics-title">
+                <svg class="btn-ico" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                <span>Performance Overview</span>
+                <span id="metrics-period-badge" class="nav-identity">All Time</span>
             </div>
-            <div class="metrics-chart-legend">
-                <span class="legend-item"><span class="legend-dot legend-dot--revenue"></span> Revenue ($ CAD)</span>
-                <span class="legend-item"><span class="legend-dot legend-dot--profit"></span> Profit ($ CAD)</span>
+            <div class="dash-hero-actions">
+                <button type="button" class="metrics-toggle-mobile" id="mobile-metrics-toggle" aria-expanded="true">
+                    <span>Hide Charts</span>
+                </button>
+                <div class="metrics-filter-group timeframe-selector" id="metrics-filter-group">
+                    <button type="button" class="metrics-filter-btn timeframe-btn" id="metrics-btn-7d" data-days="7">7D</button>
+                    <button type="button" class="metrics-filter-btn timeframe-btn" id="metrics-btn-30d" data-days="30">30D</button>
+                    <button type="button" class="metrics-filter-btn timeframe-btn is-active active" id="metrics-btn-all" data-days="all">All Time</button>
+                </div>
             </div>
         </div>
-        <div class="metrics-chart-wrapper" id="metrics-chart-wrapper">
-            <svg id="metrics-chart-svg" class="metrics-chart-svg" viewBox="0 0 800 220" preserveAspectRatio="none"></svg>
-            <div id="chart-empty-state" class="chart-empty-state" style="display: none;">
-                <span class="chart-empty-icon">📊</span>
-                <p class="chart-empty-title">No sales recorded for this timeframe</p>
-                <p class="chart-empty-text">Sales and realized profit will appear here once items are marked sold.</p>
-            </div>
-            <div id="chart-tooltip" class="chart-tooltip" style="display: none;"></div>
-        </div>
-    </div>
 
-    <!-- Search & filters -->
+        <!-- Primary KPI Row (always visible) -->
+        <div class="stats-bar" id="stats-bar">
+            <div class="stat-card stat-card--profit">
+                <span class="stat-label">Realized Profit</span>
+                <span class="stat-value stat-number" id="stat-profit">$—</span>
+                <span class="stat-sub">After fees, ads, labels &amp; COGS</span>
+            </div>
+            <div class="stat-card stat-card--gross">
+                <span class="stat-label">Gross Sales</span>
+                <span class="stat-value stat-number" id="stat-gross">$—</span>
+                <span class="stat-sub">Post-discount sold total</span>
+            </div>
+            <div class="stat-card stat-card--net">
+                <span class="stat-label" title="Item prices less marketplace &amp; ad fees.">Net Sales</span>
+                <span class="stat-value stat-number" id="stat-net">$—</span>
+                <span class="stat-sub">Gross less marketplace fees</span>
+            </div>
+            <div class="stat-card stat-card--value">
+                <span class="stat-label">Active Value</span>
+                <span class="stat-value stat-number" id="stat-value">$—</span>
+                <span class="stat-sub">Current listed inventory</span>
+            </div>
+        </div>
+
+        <!-- Secondary KPI Row (collapsible on mobile) -->
+        <div class="stats-bar stats-bar-secondary">
+            <div class="stat-card">
+                <span class="stat-label">Active</span>
+                <span class="stat-value stat-number" id="stat-active">—</span>
+                <span class="stat-sub">Live listings</span>
+            </div>
+            <div class="stat-card">
+                <span class="stat-label">Sold</span>
+                <span class="stat-value stat-number" id="stat-sold">—</span>
+                <span class="stat-sub">Completed orders</span>
+            </div>
+            <div class="stat-card stat-card--cost">
+                <span class="stat-label">Active COGS</span>
+                <span class="stat-value stat-number" id="stat-cost">$—</span>
+                <span class="stat-sub">Invested in active stock</span>
+            </div>
+            <div class="stat-card">
+                <span class="stat-label">Total Listings</span>
+                <span class="stat-value stat-number" id="stat-total">—</span>
+                <span class="stat-sub">Tracked across channels</span>
+            </div>
+        </div>
+
+        <!-- Performance & Sales Timeline Chart -->
+        <div class="metrics-chart-card" id="metrics-chart-card">
+            <div class="metrics-chart-header">
+                <div class="metrics-chart-title">
+                    <svg class="btn-ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                    <span id="chart-title-text">Revenue &amp; Realized Profit Trend</span>
+                    <span id="chart-period-subtitle" class="chart-subtitle">(All Time)</span>
+                </div>
+                <div class="metrics-chart-legend">
+                    <span class="legend-item"><span class="legend-dot legend-dot--revenue"></span> Payout Revenue</span>
+                    <span class="legend-item"><span class="legend-dot legend-dot--profit"></span> Realized Profit</span>
+                </div>
+            </div>
+            <div class="metrics-chart-wrapper" id="metrics-chart-wrapper">
+                <svg id="metrics-chart-svg" class="metrics-chart-svg" viewBox="0 0 800 220" preserveAspectRatio="none"></svg>
+                <div id="chart-empty-state" class="chart-empty-state" style="display: none;">
+                    <svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="opacity:0.5;margin-bottom:6px;"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+                    <p class="chart-empty-title">No sales recorded for this timeframe</p>
+                    <p class="chart-empty-text">Sales and realized profit will appear here once items sell or sync.</p>
+                </div>
+                <div id="chart-tooltip" class="chart-tooltip" style="display: none;"></div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Search, Filters & View Controls -->
     <div class="toolbar">
         <div class="toolbar-left">
-            <input type="text" id="search-input" class="search-input" placeholder="Search listings...">
-            <select id="filter-platform" class="filter-select">
-                <option value="">All Platforms</option>
-                <option value="ebay">eBay</option>
-                <option value="etsy">Etsy</option>
-                <option value="poshmark">Poshmark</option>
-                <option value="amazon">Amazon</option>
-                <option value="local">Local Sales</option>
-            </select>
-            <select id="filter-status" class="filter-select">
-                <option value="">All Status</option>
-                <option value="active">Active</option>
-                <option value="sold">Sold</option>
-                <option value="written_off">Written Off</option>
-                <option value="draft">Draft</option>
-            </select>
-            <!-- Shown by JS only when the user belongs to 2+ teams -->
-            <select id="filter-team" class="filter-select" style="display:none">
-                <option value="">All My Teams</option>
-            </select>
-            <!-- Listings with no purchase price recorded. A checkbox rather
-                 than another select entry, so it combines with the filters
-                 above instead of replacing them. -->
-            <label class="filter-check" for="filter-missing-cost" title="Show only listings with no purchase price (COGS) recorded">
-                <input type="checkbox" id="filter-missing-cost">
-                <span>Missing cost</span>
-            </label>
+            <div class="toolbar-search-row">
+                <div class="search-wrap">
+                    <svg class="search-wrap__ico" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <input type="text" id="search-input" class="search-input" placeholder="Search listings, SKUs, categories...">
+                </div>
+                <button type="button" class="mobile-filters-btn" id="mobile-filters-toggle" aria-expanded="false">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>
+                    <span>Filters</span>
+                </button>
+            </div>
+            <div class="toolbar-filters-collapse" id="toolbar-filters-collapse">
+                <select id="filter-platform" class="filter-select" aria-label="Filter by platform">
+                    <option value="">All Platforms</option>
+                    <option value="ebay">eBay</option>
+                    <option value="etsy">Etsy</option>
+                    <option value="poshmark">Poshmark</option>
+                    <option value="amazon">Amazon</option>
+                    <option value="local">Local Sales</option>
+                </select>
+                <select id="filter-status" class="filter-select" aria-label="Filter by status">
+                    <option value="">All Status</option>
+                    <option value="active">Active</option>
+                    <option value="sold">Sold</option>
+                    <option value="written_off">Written Off</option>
+                    <option value="draft">Draft</option>
+                </select>
+                <select id="filter-team" class="filter-select" style="display:none" aria-label="Filter by team">
+                    <option value="">All My Teams</option>
+                </select>
+                <label class="filter-check filter-toggle" for="filter-missing-cost" title="Show only listings with no purchase price (COGS) recorded">
+                    <input type="checkbox" id="filter-missing-cost">
+                    <span>Missing cost</span>
+                </label>
+            </div>
         </div>
+
         <div class="toolbar-right">
-            <button class="btn btn--sm btn--outline" id="sync-all-btn" title="Pull new listings and sales from every connected marketplace">Sync All Marketplaces</button>
-            <!-- Card density and the table. Each state is named by its own icon,
-                 so none has to be inferred from another's position. -->
-            <div class="view-toggle" role="group" aria-label="View">
-                <button type="button" class="view-toggle-btn" id="view-comfortable"
+            <div class="view-toggle view-mode-group" role="group" aria-label="View">
+                <button type="button" class="view-toggle-btn view-mode-btn" id="view-comfortable"
                         data-view="comfortable" aria-pressed="true"
                         title="Comfortable cards">
-                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
-                        <rect x="1" y="1" width="6" height="6" rx="1"></rect>
-                        <rect x="9" y="1" width="6" height="6" rx="1"></rect>
-                        <rect x="1" y="9" width="6" height="6" rx="1"></rect>
-                        <rect x="9" y="9" width="6" height="6" rx="1"></rect>
+                    <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
+                        <rect x="1" y="1" width="6" height="6" rx="1.2"></rect>
+                        <rect x="9" y="1" width="6" height="6" rx="1.2"></rect>
+                        <rect x="1" y="9" width="6" height="6" rx="1.2"></rect>
+                        <rect x="9" y="9" width="6" height="6" rx="1.2"></rect>
                     </svg>
                     <span class="sr-only">Comfortable cards</span>
                 </button>
-                <button type="button" class="view-toggle-btn" id="view-compact"
+                <button type="button" class="view-toggle-btn view-mode-btn" id="view-compact"
                         data-view="compact" aria-pressed="false"
                         title="Compact grid — more listings per screen">
-                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                    <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
                         <rect x="1" y="1" width="4" height="4" rx="1"></rect>
-                        <rect x="6.5" y="1" width="4" height="4" rx="1"></rect>
-                        <rect x="12" y="1" width="3" height="4" rx="1"></rect>
-                        <rect x="1" y="6.5" width="4" height="4" rx="1"></rect>
-                        <rect x="6.5" y="6.5" width="4" height="4" rx="1"></rect>
-                        <rect x="12" y="6.5" width="3" height="4" rx="1"></rect>
-                        <rect x="1" y="12" width="4" height="3" rx="1"></rect>
-                        <rect x="6.5" y="12" width="4" height="3" rx="1"></rect>
-                        <rect x="12" y="12" width="3" height="3" rx="1"></rect>
+                        <rect x="6" y="1" width="4" height="4" rx="1"></rect>
+                        <rect x="11" y="1" width="4" height="4" rx="1"></rect>
+                        <rect x="1" y="6" width="4" height="4" rx="1"></rect>
+                        <rect x="6" y="6" width="4" height="4" rx="1"></rect>
+                        <rect x="11" y="6" width="4" height="4" rx="1"></rect>
+                        <rect x="1" y="11" width="4" height="4" rx="1"></rect>
+                        <rect x="6" y="11" width="4" height="4" rx="1"></rect>
+                        <rect x="11" y="11" width="4" height="4" rx="1"></rect>
                     </svg>
                     <span class="sr-only">Compact grid</span>
                 </button>
-                <button type="button" class="view-toggle-btn" id="view-table"
+                <button type="button" class="view-toggle-btn view-mode-btn" id="view-table"
                         data-view="table" aria-pressed="false"
                         title="Table — sortable columns, one row per listing">
-                    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+                    <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
                         <rect x="1" y="2" width="14" height="2.4" rx="0.8"></rect>
                         <rect x="1" y="6.2" width="14" height="1.6" rx="0.6"></rect>
                         <rect x="1" y="9.2" width="14" height="1.6" rx="0.6"></rect>
@@ -164,8 +204,6 @@
                     <span class="sr-only">Table</span>
                 </button>
             </div>
-            <!-- Column chooser. Only meaningful in table view, so CSS hides it
-                 unless the table is showing. -->
             <div class="columns-control" id="columns-control">
                 <button type="button" class="btn btn--sm btn--outline" id="columns-btn"
                         aria-expanded="false" aria-haspopup="true"
@@ -180,50 +218,45 @@
                     <div class="columns-list" id="columns-list"></div>
                 </div>
             </div>
-            <button class="btn btn--sm btn--outline" id="group-mode-btn" title="Select listings to set their cost of goods, or to group them. You can also drag one card onto another to group them.">☑️ Select listings</button>
-            <button class="btn btn--sm btn--outline" id="open-teams-modal-btn">👥 Teams &amp; Invites</button>
-            <button class="btn btn--sm btn--success" id="add-manual-listing-btn">+ Add Listing / Sale</button>
-            <button class="btn btn--sm btn--primary" id="refresh-btn">⟳ Refresh</button>
+            <button type="button" class="btn btn--sm btn--outline" id="group-mode-btn" title="Select listings to set their cost of goods, or to group them.">
+                <svg class="btn-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                <span>Select</span>
+            </button>
+            <button type="button" class="btn btn--sm btn--outline" id="open-teams-modal-btn">
+                <svg class="btn-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+                <span>Teams</span>
+            </button>
+            <button type="button" class="btn btn--sm btn--outline btn--icon" id="refresh-btn" title="Refresh listings">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                <span class="sr-only">Refresh</span>
+            </button>
         </div>
-        <!-- Shown only in grouping selection mode -->
+
+        <!-- Bulk selection & COGS bar -->
         <div class="group-action-bar" id="group-action-bar" style="display:none;">
             <span id="group-selection-count">0 selected</span>
-
-            {# Bulk cost of goods, in the selection bar that already exists rather than
-               a second selection mechanism. Two modes, because both are real ways of
-               buying stock: thirty books at $2 each, or $60 paid for the lot. #}
             <div class="bulk-cost">
                 <div class="bulk-cost-modes" role="group" aria-label="How to apply the cost">
-                    <button type="button" class="bulk-cost-mode is-active"
-                            id="bulk-cost-mode-each" data-mode="each">Same each</button>
-                    <button type="button" class="bulk-cost-mode"
-                            id="bulk-cost-mode-total" data-mode="total">Split a total</button>
+                    <button type="button" class="bulk-cost-mode is-active" id="bulk-cost-mode-each" data-mode="each">Same each</button>
+                    <button type="button" class="bulk-cost-mode" id="bulk-cost-mode-total" data-mode="total">Split a total</button>
                 </div>
                 <span class="bulk-cost-symbol">$</span>
                 <input type="number" id="bulk-cost-amount" class="bulk-cost-amount"
                        step="0.01" min="0" inputmode="decimal" placeholder="0.00"
                        aria-label="Cost of goods amount">
-                <button class="btn btn--sm btn--primary" id="bulk-cost-apply" disabled>
-                    Set cost
-                </button>
-                {# The running figure is the point: for the dividing case you want to see
-                   the per-book number before it is applied, not afterwards. #}
+                <button type="button" class="btn btn--sm btn--primary" id="bulk-cost-apply" disabled>Set cost</button>
                 <span class="bulk-cost-preview" id="bulk-cost-preview"></span>
             </div>
             <span class="bulk-cost-msg" id="bulk-cost-msg"></span>
-            <button class="btn btn--sm btn--primary" id="group-confirm-btn" disabled>Group Selected</button>
-            <button class="btn btn--sm btn--outline" id="group-cancel-btn">Cancel</button>
+            <button type="button" class="btn btn--sm btn--primary" id="group-confirm-btn" disabled>Group Selected</button>
+            <button type="button" class="btn btn--sm btn--outline" id="group-cancel-btn">Cancel</button>
         </div>
     </div>
 
     <!-- Listing grid -->
-    <div class="listing-grid" id="listing-grid">
-        <!-- Cards are injected by JS -->
-    </div>
+    <div class="listing-grid" id="listing-grid"></div>
 
-    <!-- Listing table. Same data as the cards, one row per listing rather than
-         one per group, with sortable headers and selectable columns. Hidden
-         unless the table view is active, so both can share the same load. -->
+    <!-- Listing table -->
     <div class="listing-table-wrap" id="listing-table-wrap" hidden>
         <table class="listing-table" id="listing-table">
             <thead id="listing-table-head"></thead>
@@ -234,57 +267,51 @@
 
     <!-- Pagination -->
     <div class="pagination" id="pagination">
-        <button class="btn btn--sm" id="prev-page" disabled>‹ Previous</button>
+        <button type="button" class="btn btn--sm btn--outline" id="prev-page" disabled>&lsaquo; Previous</button>
         <span class="pagination-info" id="page-info">Page 1</span>
-        <button class="btn btn--sm" id="next-page">Next ›</button>
+        <button type="button" class="btn btn--sm btn--outline" id="next-page">Next &rsaquo;</button>
     </div>
 
     <!-- Manual Listing / Local Sale Modal -->
     <div id="manual-listing-modal" class="modal-backdrop" aria-hidden="true" role="dialog">
-        <div class="modal" style="max-width: 560px; max-height: 90vh; max-height: 90dvh; display: flex; flex-direction: column; overflow: hidden;">
-            <div class="modal-header" style="flex-shrink: 0;">
-                <h2 class="modal-title" id="manual-modal-title">Record Listing or Local Sale ($ CAD)</h2>
+        <div class="modal modal--form">
+            <div class="modal-header">
+                <h2 class="modal-title" id="manual-modal-title">Record Listing or Local Sale</h2>
                 <button type="button" class="modal-close" id="close-manual-modal-btn" aria-label="Close dialog">&times;</button>
             </div>
-            <form id="manual-listing-form" style="display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden;">
-                <div class="modal-body" style="flex: 1; min-height: 0; overflow-y: auto; padding: 20px;">
+            <form id="manual-listing-form" class="modal-form">
+                <div class="modal-body">
                     <div class="form-group">
                         <label for="manual-title">Item Title *</label>
-                        <input type="text" id="manual-title" required placeholder="e.g. Nintendo Switch Console, Vintage Jacket, iPhone 12">
+                        <input type="text" id="manual-title" class="form-input" required placeholder="e.g. Nintendo Switch Console, Vintage Jacket, iPhone 12">
                     </div>
-                    <div style="display: flex; gap: 12px;">
-                        <div class="form-group" style="flex: 1;">
-                            <label for="manual-purchase-price">Bought For / Cost ($ CAD)</label>
-                            <input type="number" step="0.01" min="0" id="manual-purchase-price" placeholder="50.00">
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="manual-purchase-price">Bought For / Cost</label>
+                            <input type="number" step="0.01" min="0" id="manual-purchase-price" class="form-input" placeholder="50.00">
                         </div>
-                        <div class="form-group" style="flex: 1;">
-                            <label for="manual-price">Selling / Listed Price ($ CAD) *</label>
-                            <input type="number" step="0.01" min="0" id="manual-price" required placeholder="150.00">
+                        <div class="form-group">
+                            <label for="manual-price">Selling / Listed Price *</label>
+                            <input type="number" step="0.01" min="0" id="manual-price" class="form-input" required placeholder="150.00">
                         </div>
                     </div>
 
                     <!-- Parts & Repairs Section -->
-                    <div style="border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; background: var(--bg); margin-bottom: 12px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                            <label style="font-weight: 600; font-size: 13px; color: var(--text);">Parts & Repairs Put Into It ($ CAD)</label>
-                            <button type="button" class="btn btn--sm btn--outline" id="manual-add-part-btn" style="font-size: 12px; padding: 3px 8px;">+ Add Part</button>
+                    <div class="econ-card">
+                        <div class="econ-card__head">
+                            <span class="econ-card__title">Parts &amp; Repairs</span>
+                            <button type="button" class="btn btn--sm btn--outline" id="manual-add-part-btn">+ Add Part</button>
                         </div>
-                        <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-                            Record replacement parts, accessories, or materials (e.g. "New power supply" - $25 CAD).
-                        </p>
-                        <div id="manual-parts-container" style="display: flex; flex-direction: column; gap: 8px;">
-                            <!-- Dynamic part rows injected here -->
-                        </div>
-                        <div id="manual-financial-summary" style="margin-top: 10px; padding: 8px 10px; background: var(--bg-elevated); border: 1px dashed var(--border); border-radius: 6px; font-size: 12.5px; display: flex; justify-content: space-between;">
-                            <span>Total Investment: <strong id="manual-total-cost-preview">$0.00 CAD</strong></span>
-                            <span>Est. Profit: <strong id="manual-profit-preview" style="color: var(--success);">+$0.00 CAD</strong></span>
+                        <div id="manual-parts-container" class="parts-list"></div>
+                        <div id="manual-financial-summary" class="econ-row econ-row--total">
+                            <span>Total Investment: <strong id="manual-total-cost-preview">$0.00</strong></span>
+                            <span>Est. Profit: <strong id="manual-profit-preview" style="color: var(--success);">+$0.00</strong></span>
                         </div>
                     </div>
 
                     <!-- Multi-channel cross-listing -->
-                    <div class="form-group" style="margin-bottom: 12px;">
-                        <label style="font-weight: 600; font-size: 13px;">Listed On (Sales Channels &amp; Marketplaces) *</label>
-                        <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">Select all places where you have this item cross-listed (e.g. eBay, Etsy, Facebook Marketplace):</p>
+                    <div class="form-group">
+                        <label>Listed On (Sales Channels) *</label>
                         <div id="manual-platforms-grid" class="platforms-grid">
                             <label class="platform-chip">
                                 <input type="checkbox" name="manual_platforms" value="ebay" class="manual-platform-cb">
@@ -325,64 +352,59 @@
                         <input type="hidden" id="manual-platform" value="local">
                     </div>
 
-                    <!-- Image Attachment (Optional - Camera & File Upload) -->
-                    <div class="form-group" style="margin-bottom: 12px;">
-                        <label style="font-weight: 600; font-size: 13px; display: block; margin-bottom: 4px;">
-                            Item Photo / Image <span style="font-weight: normal; font-size: 12px; color: var(--text-muted);">(Optional — take with camera or upload)</span>
-                        </label>
-                        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px;">
+                    <!-- Image Attachment -->
+                    <div class="form-group">
+                        <label>Item Photo <span style="font-weight:400;color:var(--text-muted);">(Optional)</span></label>
+                        <div class="modal-action-group" style="margin-bottom:8px;">
                             <input type="file" id="manual-camera-file" accept="image/*" capture="environment" style="display: none;">
-                            <button type="button" class="btn btn--sm btn--outline" id="manual-take-photo-btn" style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 6px 12px; cursor: pointer;">
-                                📷 <strong>Take Photo with Camera</strong>
+                            <button type="button" class="btn btn--sm btn--outline" id="manual-take-photo-btn">
+                                <svg class="btn-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                                Take Photo
                             </button>
-
                             <input type="file" id="manual-image-file" accept="image/*" style="display: none;">
-                            <button type="button" class="btn btn--sm btn--outline" id="manual-choose-file-btn" style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 6px 12px; cursor: pointer;">
-                                🖼️ Choose from Gallery / Files
+                            <button type="button" class="btn btn--sm btn--outline" id="manual-choose-file-btn">
+                                <svg class="btn-ico" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                                Choose File
                             </button>
                         </div>
-                        <div>
-                            <input type="text" id="manual-image-url" placeholder="Or paste image URL (https://...)" style="font-size: 12px; width: 100%;">
-                        </div>
+                        <input type="text" id="manual-image-url" class="form-input" placeholder="Or paste image URL (https://...)">
                         <div id="manual-image-preview-wrap" style="display: none; margin-top: 8px; align-items: center; gap: 10px;">
-                            <img id="manual-image-preview" src="" alt="Listing photo preview" style="max-height: 75px; max-width: 100px; object-fit: cover; border-radius: 4px; border: 1px solid var(--border);">
+                            <img id="manual-image-preview" src="" alt="Listing photo preview" style="max-height: 75px; max-width: 100px; object-fit: cover; border-radius: 8px; border: 1px solid var(--border);">
                             <div style="display: flex; flex-direction: column; gap: 4px;">
-                                <button type="button" class="btn btn--sm btn--danger" id="manual-image-remove-btn" style="font-size: 11px; padding: 3px 8px; width: fit-content;">✕ Remove Photo</button>
-                                <span id="manual-image-upload-status" style="font-size: 12px; color: var(--text-muted);"></span>
+                                <button type="button" class="btn btn--sm btn--danger" id="manual-image-remove-btn">Remove Photo</button>
+                                <span id="manual-image-upload-status" class="status-inline"></span>
                             </div>
                         </div>
                     </div>
 
                     <div class="form-group">
                         <label for="manual-status">Listing Status</label>
-                        <select id="manual-status">
+                        <select id="manual-status" class="form-input">
                             <option value="active">Active (Available for Sale)</option>
                             <option value="sold">Sold (Completed Sale)</option>
                         </select>
                     </div>
-                    <div style="display: flex; gap: 12px;">
-                        <div class="form-group" style="flex: 1;">
+                    <div class="form-row form-row--3">
+                        <div class="form-group">
                             <label for="manual-quantity">Quantity</label>
-                            <input type="number" min="0" id="manual-quantity" value="1">
+                            <input type="number" min="0" id="manual-quantity" class="form-input" value="1">
                         </div>
-                        <div class="form-group" style="flex: 1;">
-                            <label for="manual-sku">SKU / Custom ID (optional)</label>
-                            <input type="text" id="manual-sku" placeholder="e.g. LOC-001">
+                        <div class="form-group">
+                            <label for="manual-sku">SKU (optional)</label>
+                            <input type="text" id="manual-sku" class="form-input" placeholder="e.g. LOC-001">
                         </div>
-                        <div class="form-group" style="flex: 1;">
+                        <div class="form-group">
                             <label for="manual-team">Team Inventory</label>
-                            <select id="manual-team">
-                                <!-- Populated by JS -->
-                            </select>
+                            <select id="manual-team" class="form-input"></select>
                         </div>
                     </div>
                     <div class="form-group">
-                        <label for="manual-desc">Notes / Description (optional)</label>
-                        <textarea id="manual-desc" rows="2" placeholder="e.g. Paid cash at yard sale; replaced power supply, tested and working"></textarea>
+                        <label for="manual-desc">Notes / Description</label>
+                        <textarea id="manual-desc" class="form-input" rows="2" placeholder="e.g. Paid cash at yard sale; tested and working"></textarea>
                     </div>
                 </div>
-                <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px; flex-shrink: 0; position: sticky; bottom: 0; background: var(--bg-elevated); z-index: 5; border-top: 1px solid var(--border);">
-                    <button type="button" class="btn" id="cancel-manual-modal-btn">Cancel</button>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn--outline" id="cancel-manual-modal-btn">Cancel</button>
                     <button type="submit" class="btn btn--primary" id="save-manual-listing-btn">Save Item</button>
                 </div>
             </form>
@@ -393,82 +415,67 @@
     <div id="teams-modal" class="modal-backdrop" aria-hidden="true" role="dialog">
         <div class="modal" style="max-width: 580px;">
             <div class="modal-header">
-                <h2 class="modal-title">👥 Team Coordination & Invites</h2>
+                <h2 class="modal-title">Team Coordination &amp; Invites</h2>
                 <button type="button" class="modal-close" id="close-teams-modal-btn" aria-label="Close dialog">&times;</button>
             </div>
             <div class="modal-body">
-                <div style="margin-bottom: 18px;">
-                    <label style="font-weight: 600; display: block; margin-bottom: 6px;">Your Active Teams</label>
+                <div class="form-group">
+                    <label>Your Active Teams</label>
                     <div id="dashboard-teams-container">
                         <p style="color: var(--text-muted);">Loading teams...</p>
                     </div>
                 </div>
 
-                <hr style="border: 0; border-top: 1px solid var(--border); margin: 16px 0;">
-
-                <div id="team-share-link-section" style="margin-bottom: 18px;">
+                <div id="team-share-link-section" class="econ-card">
                     <label style="font-weight: 600; display: block; margin-bottom: 4px;">Shareable Team Invite Link</label>
-                    <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 8px;">
-                        Anyone with this link can click and sign in with Google or their account to instantly join your team!
+                    <p style="font-size: 13px; color: var(--text-muted); margin: 0 0 8px;">
+                        Anyone with this link can sign in and instantly join your team.
                     </p>
-                    <div style="display: flex; gap: 8px;">
-                        <input type="text" id="share-invite-url" readonly style="flex: 1; font-family: monospace; font-size: 12px; background: var(--bg); border: 1px solid var(--border); padding: 8px; border-radius: 4px;">
-                        <button type="button" class="btn btn--primary btn--sm" id="copy-invite-link-btn">📋 Copy Link</button>
+                    <div class="toolbar-search-row">
+                        <input type="text" id="share-invite-url" readonly class="form-input" style="font-family: var(--font-mono); font-size: 12px;">
+                        <button type="button" class="btn btn--primary btn--sm" id="copy-invite-link-btn">Copy Link</button>
                     </div>
-                    <span id="copy-feedback" style="font-size: 12px; color: var(--success); display: none; margin-top: 4px;">✓ Link copied to clipboard!</span>
+                    <span id="copy-feedback" class="status-inline" style="display: none; margin-top: 6px;">Link copied to clipboard!</span>
                 </div>
 
-                <hr style="border: 0; border-top: 1px solid var(--border); margin: 16px 0;">
-
-                <div style="margin-bottom: 18px;">
+                <div class="econ-card">
                     <label style="font-weight: 600; display: block; margin-bottom: 4px;">Invite Collaborator by Email</label>
-                    <p style="font-size: 13px; color: var(--text-muted); margin-bottom: 8px;">
-                        Enroll a teammate by email. You can send them a direct invitation or open your email app with the link ready.
-                    </p>
-                    <div class="form-group" style="margin-bottom: 8px;">
-                        <label for="invite-team-select">Team to Invite To:</label>
-                        <select id="invite-team-select">
-                            <!-- Populated by JS -->
-                        </select>
+                    <div class="form-group">
+                        <label for="invite-team-select">Team</label>
+                        <select id="invite-team-select" class="form-input"></select>
                     </div>
-                    <div style="display: flex; gap: 8px;">
-                        <input type="email" id="invite-email-input" placeholder="colleague@gmail.com" style="flex: 1;">
+                    <div class="toolbar-search-row">
+                        <input type="email" id="invite-email-input" class="form-input" placeholder="colleague@gmail.com">
                         <button type="button" class="btn btn--sm btn--primary" id="send-email-invite-btn">Add to Team</button>
                     </div>
-                    <div id="email-invite-actions" style="margin-top: 8px; display: none; gap: 8px; flex-wrap: wrap;">
-                        <a id="open-mailto-link-btn" href="#" class="btn btn--sm btn--outline" target="_blank">✉️ Open Email App</a>
-                        <button type="button" class="btn btn--sm btn--outline" id="copy-email-template-btn">📋 Copy Invite Message</button>
+                    <div id="email-invite-actions" class="modal-action-group" style="margin-top: 8px; display: none;">
+                        <a id="open-mailto-link-btn" href="#" class="btn btn--sm btn--outline" target="_blank">Open Email App</a>
+                        <button type="button" class="btn btn--sm btn--outline" id="copy-email-template-btn">Copy Invite Message</button>
                     </div>
-                    <span id="invite-email-status" style="font-size: 12px; margin-top: 6px; display: block;"></span>
+                    <span id="invite-email-status" class="status-inline" style="display: block; margin-top: 6px;"></span>
                 </div>
 
-                <hr style="border: 0; border-top: 1px solid var(--border); margin: 16px 0;">
-
-                <div>
-                    <label style="font-weight: 600; display: block; margin-bottom: 4px;">Create a New Team</label>
-                    <div style="display: flex; gap: 8px;">
-                        <input type="text" id="dashboard-new-team-name" placeholder="e.g. Weekend Flips, Downtown Store" style="flex: 1;">
-                        <button type="button" class="btn btn--sm" id="dashboard-create-team-btn">+ Create Team</button>
+                <div class="econ-card">
+                    <label style="font-weight: 600; display: block; margin-bottom: 6px;">Create a New Team</label>
+                    <div class="toolbar-search-row">
+                        <input type="text" id="dashboard-new-team-name" class="form-input" placeholder="e.g. Weekend Flips, Downtown Store">
+                        <button type="button" class="btn btn--sm btn--primary" id="dashboard-create-team-btn">+ Create</button>
                     </div>
-                    <span id="dashboard-create-team-status" style="font-size: 12px; margin-top: 4px; display: block;"></span>
+                    <span id="dashboard-create-team-status" class="status-inline" style="display: block; margin-top: 4px;"></span>
                 </div>
             </div>
-            <div class="modal-footer" style="display: flex; justify-content: flex-end;">
-                <button type="button" class="btn" id="close-teams-modal-footer-btn">Done</button>
+            <div class="modal-footer">
+                <button type="button" class="btn btn--primary" id="close-teams-modal-footer-btn">Done</button>
             </div>
         </div>
     </div>
 </div>
 
-<!-- Back to top. Hidden until the page has been scrolled a screen or so: on a
-     long inventory the listing grid runs for many screens, and on a phone the
-     scroll back is a lot of swiping. It sits bottom-right, inside thumb reach. -->
 <button type="button" class="back-to-top" id="back-to-top" aria-label="Back to top of page" title="Back to top of page" hidden>
     <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
         <path d="M8 3.5 3.5 8l1 1L7.2 6.3V13h1.6V6.3L11.5 9l1-1z"></path>
     </svg>
 </button>
-
 {% endblock %}
 
 {% block extra_scripts %}

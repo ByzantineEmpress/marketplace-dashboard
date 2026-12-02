@@ -1,0 +1,10 @@
+{
+  "name": "Marketplace Dashboard",
+  "short_name": "MarketDash",
+  "description": "Unified cross-platform reselling command center for eBay, Etsy, Poshmark, Amazon & Local sales.",
+  "start_url": "/dashboard",
+  "display": "standalone",
+  "background_color": "#080c14",
+  "theme_color": "#080c14",
+  "orientation": "portrait-primary"
+}

@@ -131,6 +131,18 @@ def _migrate_existing_db():
             conn.execute(text("ALTER TABLE listings ADD COLUMN shipping_cost_cents INTEGER NOT NULL DEFAULT 0"))
         if "net_payout_cents" not in cols:
             conn.execute(text("ALTER TABLE listings ADD COLUMN net_payout_cents INTEGER NOT NULL DEFAULT 0"))
+        if "original_price_cents" not in cols:
+            conn.execute(text("ALTER TABLE listings ADD COLUMN original_price_cents INTEGER NOT NULL DEFAULT 0"))
+        if "discount_cents" not in cols:
+            conn.execute(text("ALTER TABLE listings ADD COLUMN discount_cents INTEGER NOT NULL DEFAULT 0"))
+        if "ad_fees_cents" not in cols:
+            conn.execute(text("ALTER TABLE listings ADD COLUMN ad_fees_cents INTEGER NOT NULL DEFAULT 0"))
+        if "refund_cents" not in cols:
+            conn.execute(text("ALTER TABLE listings ADD COLUMN refund_cents INTEGER NOT NULL DEFAULT 0"))
+        if "order_id" not in cols:
+            conn.execute(text("ALTER TABLE listings ADD COLUMN order_id VARCHAR(100)"))
+        if "economics_manual_override" not in cols:
+            conn.execute(text("ALTER TABLE listings ADD COLUMN economics_manual_override BOOLEAN NOT NULL DEFAULT 0"))
         # Nullable: NULL means the platform did not state the shipping terms, which
         # must not be shown as "not free".
         if "free_shipping" not in cols:

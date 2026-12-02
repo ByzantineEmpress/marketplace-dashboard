@@ -1,0 +1,10 @@
+[Unit]
+Description=Check GitHub main every 2 minutes and auto-deploy Marketplace Dashboard
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+Unit=marketplace-autoupdate.service
+
+[Install]
+WantedBy=timers.target

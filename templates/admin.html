@@ -11,9 +11,23 @@
 {% extends "base.html" %}
 
 {% block content %}
-<div class="admin-page">
-    <h1>Admin Settings</h1>
+<div class="page admin-page">
+    <header class="page-head">
+        <div>
+            <span class="hero-eyebrow">Instance Control</span>
+            <h1>Admin Settings</h1>
+            <p class="page-sub">Manage marketplace connectors, OAuth credentials, email delivery, storage, teams &amp; users.</p>
+        </div>
+    </header>
 
+    <div class="admin-tabs" role="tablist" aria-label="Admin sections">
+        <button type="button" class="admin-tab is-active" role="tab" aria-selected="true" data-tab="marketplaces">Marketplaces &amp; Sync</button>
+        <button type="button" class="admin-tab" role="tab" aria-selected="false" data-tab="auth">Auth &amp; Locale</button>
+        <button type="button" class="admin-tab" role="tab" aria-selected="false" data-tab="infra">Email &amp; Storage</button>
+        <button type="button" class="admin-tab" role="tab" aria-selected="false" data-tab="people">Teams, Users &amp; Plugins</button>
+    </div>
+
+    <div class="admin-panel" data-panel="marketplaces">
     <!-- Marketplace Accounts -->
     <section class="admin-section">
         <h2>Marketplace Accounts</h2>
@@ -180,7 +194,9 @@
             </div>
         </div>
     </section>
+    </div>
 
+    <div class="admin-panel" data-panel="auth" hidden>
     <!-- Google Sign-In -->
     <section class="admin-section">
         <h2>Google Sign-In</h2>
@@ -232,19 +248,19 @@
             <p>
                 Configure the default currency and symbol used for pricing, cost tracking (COGS), repairs, and profit calculations across all listings.
             </p>
-            <div style="display: flex; gap: 12px; max-width: 480px;">
-                <div class="form-group" style="flex: 2;">
+            <div class="form-row" style="max-width: 480px;">
+                <div class="form-group">
                     <label for="default-currency">Default Currency</label>
-                    <select id="default-currency">
+                    <select id="default-currency" class="form-input">
                         <option value="CAD">CAD - Canadian Dollar ($ CAD)</option>
                         <option value="USD">USD - US Dollar ($ USD)</option>
                         <option value="EUR">EUR - Euro (€)</option>
                         <option value="GBP">GBP - British Pound (£)</option>
                     </select>
                 </div>
-                <div class="form-group" style="flex: 1;">
+                <div class="form-group">
                     <label for="default-currency-symbol">Symbol</label>
-                    <input type="text" id="default-currency-symbol" value="$" maxlength="4">
+                    <input type="text" id="default-currency-symbol" class="form-input" value="$" maxlength="4">
                 </div>
             </div>
             <div class="settings-actions">
@@ -253,7 +269,9 @@
             </div>
         </div>
     </section>
+    </div>
 
+    <div class="admin-panel" data-panel="infra" hidden>
     <!-- Outbound Email (SMTP) -->
     <section class="admin-section">
         <h2>Outbound Email</h2>
@@ -431,7 +449,9 @@
             <span id="upload-settings-status" class="settings-status"></span>
         </div>
     </section>
+    </div>
 
+    <div class="admin-panel" data-panel="people" hidden>
     <!-- Join requests (people asking to join a team you own) -->
     <section class="admin-section">
         <h2>Join Requests <span id="join-requests-badge" class="team-role-badge"></span></h2>
@@ -492,6 +512,7 @@
             <p>Loading plugins...</p>
         </div>
     </section>
+    </div>
 </div>
 {% endblock %}
 

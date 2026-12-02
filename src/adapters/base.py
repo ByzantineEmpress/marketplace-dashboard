@@ -531,6 +531,8 @@ class MarketplaceAdapter(ABC):
                 existing = existing_q.first()
                 sold_at = sale.get("sold_at") or datetime.utcnow()
                 price_cents = int(sale.get("price_cents") or 0)
+                original_price_cents = int(sale.get("original_price_cents") or 0)
+                discount_cents = int(sale.get("discount_cents") or 0)
                 currency = sale.get("currency") or "CAD"
                 title = sale.get("title") or ""
                 image_url = sale.get("image_url") or ""
@@ -541,23 +543,60 @@ class MarketplaceAdapter(ABC):
                 # is absent when the seller shipped outside the platform, in which
                 # case whatever they entered by hand must survive.
                 fees_cents = int(sale.get("fees_cents") or 0)
+                ad_fees_cents = int(sale.get("ad_fees_cents") or 0)
                 shipping_charged_cents = int(sale.get("shipping_charged_cents") or 0)
                 net_payout_cents = int(sale.get("net_payout_cents") or 0)
                 shipping_cost_cents = int(sale.get("shipping_cost_cents") or 0)
+                refund_cents = int(sale.get("refund_cents") or 0)
+                order_id = sale.get("order_id") or None
                 # The category decides the fee, and the fee estimate for unsold
                 # listings is built from rates observed on sold ones. A sold row
                 # with no category can only ever feed the platform average.
                 category = sale.get("category") or ""
 
                 if existing:
+                    # If the listing was previously active at a higher price and
+                    # sold for less without an explicit discount (e.g. Best Offer
+                    # or seller-sent offer), preserve the pre-sale asking price.
+                    if (
+                        not existing.is_sold
+                        and price_cents > 0
+                        and existing.price_cents
+                        and existing.price_cents > price_cents
+                        and not discount_cents
+                    ):
+                        original_price_cents = existing.price_cents
+                        discount_cents = existing.price_cents - price_cents
+
                     existing.is_sold = True
                     existing.status = "sold"
                     existing.sold_at = sold_at
                     existing.available_quantity = 0
-                    if price_cents:
-                        existing.price_cents = price_cents
-                        existing.price_raw = f"{currency} {price_cents / 100:.2f}"
-                        existing.currency = currency
+                    if order_id and not existing.order_id:
+                        existing.order_id = str(order_id)
+
+                    if not existing.economics_manual_override:
+                        if price_cents:
+                            existing.price_cents = price_cents
+                            existing.price_raw = f"{currency} {price_cents / 100:.2f}"
+                            existing.currency = currency
+                        if original_price_cents:
+                            existing.original_price_cents = original_price_cents
+                        if discount_cents:
+                            existing.discount_cents = discount_cents
+                        if fees_cents:
+                            existing.fees_cents = fees_cents
+                        if ad_fees_cents:
+                            existing.ad_fees_cents = ad_fees_cents
+                        if shipping_charged_cents:
+                            existing.shipping_charged_cents = shipping_charged_cents
+                        if net_payout_cents:
+                            existing.net_payout_cents = net_payout_cents
+                        if shipping_cost_cents:
+                            existing.shipping_cost_cents = shipping_cost_cents
+                        if refund_cents:
+                            existing.refund_cents = refund_cents
+
                     if title and (
                         not existing.title
                         or (
@@ -570,14 +609,6 @@ class MarketplaceAdapter(ABC):
                     if image_url and not existing.image_url:
                         existing.image_url = image_url
                         existing.images_json = images
-                    if fees_cents:
-                        existing.fees_cents = fees_cents
-                    if shipping_charged_cents:
-                        existing.shipping_charged_cents = shipping_charged_cents
-                    if net_payout_cents:
-                        existing.net_payout_cents = net_payout_cents
-                    if shipping_cost_cents:
-                        existing.shipping_cost_cents = shipping_cost_cents
                     # Only fill a missing category, same reasoning as the picture:
                     # never overwrite what is already known.
                     if category and not existing.category:
@@ -590,15 +621,20 @@ class MarketplaceAdapter(ABC):
                         platform_listing_id=item_id,
                         title=title or f"{self.PLATFORM} item {item_id}",
                         price_cents=price_cents,
+                        original_price_cents=original_price_cents,
+                        discount_cents=discount_cents,
                         price_raw=f"{currency} {price_cents / 100:.2f}",
                         currency=currency,
                         category=category or None,
                         image_url=image_url or None,
                         images_json=images or None,
                         fees_cents=fees_cents,
+                        ad_fees_cents=ad_fees_cents,
                         shipping_charged_cents=shipping_charged_cents,
                         shipping_cost_cents=shipping_cost_cents,
+                        refund_cents=refund_cents,
                         net_payout_cents=net_payout_cents,
+                        order_id=str(order_id) if order_id else None,
                         status="sold",
                         is_sold=True,
                         sold_at=sold_at,

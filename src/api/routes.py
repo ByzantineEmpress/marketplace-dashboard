@@ -2295,7 +2295,9 @@ async def get_stats(team: str = None, days: str = None, db: Session = Depends(ge
     # sale exactly like a part, so leaving it out overstated profit again.
     actual_revenue = func.coalesce(func.nullif(Listing.net_payout_cents, 0), Listing.price_cents)
     actual_cost = (Listing.purchase_price_cents + Listing.parts_cost_cents
-                   + Listing.shipping_cost_cents)
+                   + Listing.shipping_cost_cents
+                   + Listing.ad_fees_cents
+                   + Listing.refund_cents)
 
     sold_revenue = db.query(func.sum(actual_revenue)).filter(_dedup(sold_scope)).scalar() or 0
     sold_cost = db.query(func.sum(actual_cost)).filter(_dedup(sold_scope)).scalar() or 0
@@ -2313,7 +2315,11 @@ async def get_stats(team: str = None, days: str = None, db: Session = Depends(ge
     # and remitted, so it is a cash figure rather than a netting of sales. Using
     # it here made "net" larger than "gross", which reads as a bug even though the
     # arithmetic was right.
-    sold_fees = db.query(func.sum(Listing.fees_cents)).filter(_dedup(sold_scope)).scalar() or 0
+    sold_fees = db.query(func.sum(Listing.fees_cents + Listing.ad_fees_cents)).filter(_dedup(sold_scope)).scalar() or 0
+    sold_ad_fees = db.query(func.sum(Listing.ad_fees_cents)).filter(_dedup(sold_scope)).scalar() or 0
+    sold_discounts = db.query(func.sum(Listing.discount_cents)).filter(_dedup(sold_scope)).scalar() or 0
+    sold_shipping_cost = db.query(func.sum(Listing.shipping_cost_cents)).filter(_dedup(sold_scope)).scalar() or 0
+    sold_refunds = db.query(func.sum(Listing.refund_cents)).filter(_dedup(sold_scope)).scalar() or 0
     net_sales = gross_sales - sold_fees
 
     # Written-off inventory loss cost
@@ -2334,6 +2340,8 @@ async def get_stats(team: str = None, days: str = None, db: Session = Depends(ge
         Listing.purchase_price_cents,
         Listing.parts_cost_cents,
         Listing.shipping_cost_cents,
+        Listing.ad_fees_cents,
+        Listing.refund_cents,
         Listing.net_payout_cents,
         coalesce(Listing.sold_at, Listing.updated_at).label("sold_date")
     ).filter(_dedup(sold_scope)).all()
@@ -2421,7 +2429,9 @@ async def get_stats(team: str = None, days: str = None, db: Session = Depends(ge
             # otherwise the listed price, against cost of goods plus postage.
             rev = (row.net_payout_cents or 0) or (row.price_cents or 0)
             cost = ((row.purchase_price_cents or 0) + (row.parts_cost_cents or 0)
-                    + (row.shipping_cost_cents or 0))
+                    + (row.shipping_cost_cents or 0)
+                    + (row.ad_fees_cents or 0)
+                    + (row.refund_cents or 0))
             target_b["revenue_cents"] += rev
             target_b["cost_cents"] += cost
             target_b["profit_cents"] += (rev - cost)
@@ -2462,6 +2472,10 @@ async def get_stats(team: str = None, days: str = None, db: Session = Depends(ge
         "gross_sales_cents": gross_sales,
         "net_sales_cents": net_sales,
         "sold_fees_cents": sold_fees,
+        "sold_ad_fees_cents": sold_ad_fees,
+        "sold_discount_cents": sold_discounts,
+        "sold_shipping_cost_cents": sold_shipping_cost,
+        "sold_refund_cents": sold_refunds,
         "sold_cost_cents": sold_cost,
         "sold_profit_cents": sold_profit,
         "currency": config.DEFAULT_CURRENCY or "CAD",
@@ -4466,17 +4480,61 @@ async def update_listing(listing_id: int, body: dict, db: Session = Depends(get_
             # and profit, which are read from the cents field.
             listing.purchase_price_cents = 0
 
+    def _parse_cents(cents_key: str, major_key: str, default_val: int = 0) -> int:
+        raw = body.get(cents_key)
+        if raw is None:
+            try:
+                raw = int(round(float(body.get(major_key) or 0) * 100))
+            except (ValueError, TypeError):
+                raw = default_val
+        else:
+            try:
+                raw = int(raw)
+            except (ValueError, TypeError):
+                raw = default_val
+        return max(0, int(raw))
+
+    economics_edited = False
+
     if "shipping_cost" in body or "shipping_cost_cents" in body:
         # Postage the seller paid out of pocket. The marketplace's payout already
         # nets off its own fees and the buyer's shipping, so only this figure is
         # subtracted on top of cost of goods.
-        ship_cents = body.get("shipping_cost_cents")
-        if ship_cents is None:
-            try:
-                ship_cents = int(round(float(body.get("shipping_cost") or 0) * 100))
-            except (ValueError, TypeError):
-                ship_cents = 0
-        listing.shipping_cost_cents = max(0, int(ship_cents))
+        listing.shipping_cost_cents = _parse_cents("shipping_cost_cents", "shipping_cost")
+        economics_edited = True
+
+    if "shipping_charged" in body or "shipping_charged_cents" in body:
+        listing.shipping_charged_cents = _parse_cents("shipping_charged_cents", "shipping_charged")
+        economics_edited = True
+
+    if "fees" in body or "fees_cents" in body:
+        listing.fees_cents = _parse_cents("fees_cents", "fees")
+        economics_edited = True
+
+    if "ad_fees" in body or "ad_fees_cents" in body:
+        listing.ad_fees_cents = _parse_cents("ad_fees_cents", "ad_fees")
+        economics_edited = True
+
+    if "discount" in body or "discount_cents" in body:
+        listing.discount_cents = _parse_cents("discount_cents", "discount")
+        economics_edited = True
+
+    if "original_price" in body or "original_price_cents" in body:
+        listing.original_price_cents = _parse_cents("original_price_cents", "original_price")
+        economics_edited = True
+
+    if "refund" in body or "refund_cents" in body:
+        listing.refund_cents = _parse_cents("refund_cents", "refund")
+        economics_edited = True
+
+    if "net_payout" in body or "net_payout_cents" in body:
+        listing.net_payout_cents = _parse_cents("net_payout_cents", "net_payout")
+        economics_edited = True
+
+    if "economics_manual_override" in body:
+        listing.economics_manual_override = bool(body["economics_manual_override"])
+    elif economics_edited and listing.is_sold:
+        listing.economics_manual_override = True
 
     if "parts" in body:
         parts_raw = body.get("parts") or []

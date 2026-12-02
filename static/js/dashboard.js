@@ -690,27 +690,34 @@ document.addEventListener("DOMContentLoaded", () => {
                 <span style="font-size: 12px; color: var(--text-muted);">Photo:</span>
                 <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
                     <input type="file" class="detail-camera-file" accept="image/*" capture="environment" style="display: none;">
-                    <button type="button" class="btn btn--sm btn--outline detail-camera-btn" style="font-size: 11.5px; padding: 4px 8px;">📷 Take Photo</button>
+                    <button type="button" class="btn btn--sm btn--outline detail-camera-btn">Take Photo</button>
                     <input type="file" class="detail-image-file" accept="image/*" style="display: none;">
-                    <button type="button" class="btn btn--sm btn--outline detail-upload-img-btn" style="font-size: 11.5px; padding: 4px 8px;">🖼️ Gallery</button>
-                    <input type="text" class="detail-image-url-input" placeholder="Or paste image URL" value="${escapeHtml(listing.image_url || '')}" style="font-size: 12px; padding: 4px 8px; width: 150px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-card); color: var(--text);">
+                    <button type="button" class="btn btn--sm btn--outline detail-upload-img-btn">Gallery</button>
+                    <input type="text" class="detail-image-url-input form-input" placeholder="Or paste image URL" value="${escapeHtml(listing.image_url || '')}" style="font-size: 12px; padding: 5px 8px; width: 165px;">
                 </div>
             </div>
             <div class="modal-price-row">
-                <div class="modal-price">${escapeHtml(price)} <span style="font-size:14px;font-weight:normal;color:var(--text-muted);">${escapeHtml(listing.currency || 'CAD')}</span></div>
+                <div class="modal-price">
+                    ${listing.discount_cents > 0 && listing.original_price_cents > listing.price_cents
+                        ? `<span class="price-orig-strike">$${(listing.original_price_cents / 100).toFixed(2)}</span>` : ""}
+                    ${escapeHtml(price)}
+                    <span style="font-size:14px;font-weight:normal;color:var(--text-muted);">${escapeHtml(listing.currency || 'CAD')}</span>
+                    ${listing.discount_cents > 0 && listing.original_price_cents > 0
+                        ? `<span class="badge-discount">−${Math.round((listing.discount_cents / listing.original_price_cents) * 100)}% off</span>` : ""}
+                </div>
                 <div>
                     <span class="card-status card-status--${escapeHtml(listing.status || 'unknown')}">${listing.status === 'written_off' ? 'Written Off' : escapeHtml(listing.status || 'unknown')}</span>
-                    ${listing.is_sold ? '<span class="card-status card-status--sold">Sold</span>' : ''}
+                    ${listing.is_sold && listing.status !== 'sold' ? '<span class="card-status card-status--sold">Sold</span>' : ''}
                 </div>
             </div>
 
             ${renderGroupSection(listing)}
 
             <!-- Multi-Channel Cross-Listing Section -->
-            <div class="modal-platforms-section" style="margin-bottom: 14px; padding: 12px 14px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                    <h4 style="margin: 0; font-size: 13.5px; font-weight: 600;">🏷️ Listed On (Channels &amp; Marketplaces)</h4>
-                    <span style="font-size: 11.5px; color: var(--text-muted);">Mark all places where this is active</span>
+            <div class="modal-platforms-section econ-card">
+                <div class="econ-card__head">
+                    <span class="econ-card__title">Listed On (Channels &amp; Marketplaces)</span>
+                    <span style="font-size: 11.5px; color: var(--text-muted);">Mark all active channels</span>
                 </div>
                 <div class="platforms-grid detail-platforms-grid">
                     ${renderPlatformChips(listing, "detail-platform-cb", "")}
@@ -739,53 +746,123 @@ document.addEventListener("DOMContentLoaded", () => {
                 </div>
             ` : ''}
 
-            <!-- Costs, Parts & Profit Breakdown ($ CAD) -->
-            <div class="modal-costs-section" style="margin-top: 14px; padding: 14px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius);">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-                    <h4 style="margin: 0; font-size: 13.5px; font-weight: 600;">💰 Bought For &amp; Parts Put Into It ($ CAD)</h4>
-                    <span style="font-size: 11.5px; color: var(--text-muted);">For all listings &amp; platforms</span>
+            ${renderSaleEconomics(listing)}
+
+            <!-- Costs, Parts & Profit Breakdown -->
+            <div class="modal-costs-section econ-card">
+                <div class="econ-card__head">
+                    <span class="econ-card__title">Costs, Postage &amp; Parts (${escapeHtml(listing.currency || 'CAD')})</span>
+                    <span style="font-size: 11.5px; color: var(--text-muted);">All platforms</span>
                 </div>
-                <div style="display: flex; gap: 10px; margin-bottom: 12px;">
-                    <div class="form-group" style="flex: 1; margin-bottom: 0;">
-                        <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;">Bought For / Cost ($ CAD)</label>
-                        <input type="number" step="0.01" min="0" class="detail-purchase-price-input" value="${(listing.purchase_price !== undefined ? listing.purchase_price : 0).toFixed(2)}" style="width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-card); color: var(--text);">
+                <div class="form-row form-row--3" style="margin-bottom: 12px;">
+                    <div class="form-group" style="margin-bottom: 0;">
+                        <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;">Bought For / Cost</label>
+                        <input type="number" step="0.01" min="0" class="detail-purchase-price-input form-input" value="${(listing.purchase_price !== undefined ? listing.purchase_price : 0).toFixed(2)}">
                         <label class="cost-free-toggle" title="Records a deliberate $0 cost, so this listing stops counting as 'cost missing'">
                             <input type="checkbox" class="detail-cost-free-cb" ${listing.cost_is_free ? "checked" : ""}>
                             <span>Got it free</span>
                         </label>
                     </div>
-                    <div class="form-group" style="flex: 1; margin-bottom: 0;">
-                        <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;">Selling / Listed Price ($ CAD)</label>
-                        <input type="number" step="0.01" min="0" class="detail-selling-price-input" value="${((listing.price_cents || 0) / 100).toFixed(2)}" style="width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-card); color: var(--text);">
+                    <div class="form-group" style="margin-bottom: 0;">
+                        <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;">Selling / Sold Price</label>
+                        <input type="number" step="0.01" min="0" class="detail-selling-price-input form-input" value="${((listing.price_cents || 0) / 100).toFixed(2)}">
                     </div>
-                    <div class="form-group" style="flex: 1; margin-bottom: 0;">
-                        <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;">Postage You Paid ($ CAD)</label>
-                        <input type="number" step="0.01" min="0" class="detail-shipping-cost-input" value="${((listing.shipping_cost_cents || 0) / 100).toFixed(2)}" title="What you paid to ship it. Marketplace fees and the buyer's postage are already netted off the payout." style="width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-card); color: var(--text);">
+                    <div class="form-group" style="margin-bottom: 0;">
+                        <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;">Postage You Paid</label>
+                        <input type="number" step="0.01" min="0" class="detail-shipping-cost-input form-input" value="${((listing.shipping_cost_cents || 0) / 100).toFixed(2)}" title="What you paid to ship it (label + carrier adjustments).">
                     </div>
                 </div>
                 <div style="margin-bottom: 10px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                         <label style="font-size: 12px; font-weight: 600; margin: 0;">Parts &amp; Repairs Added</label>
-                        <button type="button" class="btn btn--sm btn--outline detail-add-part-btn" style="font-size: 11px; padding: 2px 7px;">+ Add Part</button>
+                        <button type="button" class="btn btn--sm btn--outline detail-add-part-btn">+ Add Part</button>
                     </div>
-                    <p style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 6px;">
-                        Log parts installed (e.g. "New power supply" - $25.00 CAD).
-                    </p>
-                    <div class="detail-parts-list" style="display: flex; flex-direction: column; gap: 6px;">
-                        <!-- Dynamic parts injected here -->
-                    </div>
+                    <div class="detail-parts-list" style="display: flex; flex-direction: column; gap: 6px;"></div>
                 </div>
-                <div class="detail-financial-summary" style="padding: 8px 10px; background: var(--bg-elevated); border: 1px dashed var(--border); border-radius: 6px; font-size: 12px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
-                    <span>Total Investment: <strong class="detail-total-cost-val">$0.00 CAD</strong></span>
-                    <span><span class="detail-profit-label">Est. Net Profit</span>: <strong class="detail-net-profit-val" style="color: var(--success);">+$0.00 CAD</strong> <span class="detail-margin-val" style="color: var(--text-muted);">(0%)</span></span>
+                <div class="detail-financial-summary" style="padding: 8px 10px; background: var(--bg-elevated); border: 1px dashed var(--border); border-radius: 8px; font-size: 12.5px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+                    <span>Total Investment: <strong class="detail-total-cost-val">$0.00</strong></span>
+                    <span><span class="detail-profit-label">Est. Net Profit</span>: <strong class="detail-net-profit-val" style="color: var(--success);">+$0.00</strong> <span class="detail-margin-val" style="color: var(--text-muted);">(0%)</span></span>
                 </div>
-                ${renderSaleEconomics(listing)}
                 <div style="display: flex; justify-content: flex-end; align-items: center; gap: 10px;">
                     <span class="detail-save-cost-status" style="font-size: 12px;"></span>
-                    <button type="button" class="btn btn--sm btn--primary detail-save-cost-btn">💾 Save Changes (Costs, Channels &amp; Photo)</button>
+                    <button type="button" class="btn btn--sm btn--primary detail-save-cost-btn">Save Changes</button>
                 </div>
             </div>
         `;
+
+        // Wire Sale Economics Waterfall Editor (if present)
+        const econEditToggle = modalBody.querySelector(".detail-econ-edit-toggle");
+        const econEditPanel = modalBody.querySelector(".econ-edit-panel");
+        const econSaveBtn = modalBody.querySelector(".detail-econ-save-btn");
+        const econResetBtn = modalBody.querySelector(".detail-econ-reset-btn");
+        if (econEditToggle && econEditPanel) {
+            econEditToggle.addEventListener("click", () => {
+                const opening = econEditPanel.hasAttribute("hidden");
+                if (opening) {
+                    econEditPanel.removeAttribute("hidden");
+                    econEditToggle.textContent = "Hide Editor";
+                } else {
+                    econEditPanel.setAttribute("hidden", "");
+                    econEditToggle.textContent = "Edit Sale Numbers";
+                }
+            });
+        }
+        if (econSaveBtn && econEditPanel) {
+            econSaveBtn.addEventListener("click", async () => {
+                econSaveBtn.disabled = true;
+                econSaveBtn.textContent = "Saving…";
+                try {
+                    const payload = {
+                        discount: parseFloat(econEditPanel.querySelector(".econ-input-discount")?.value || 0),
+                        fees: parseFloat(econEditPanel.querySelector(".econ-input-fees")?.value || 0),
+                        ad_fees: parseFloat(econEditPanel.querySelector(".econ-input-ad-fees")?.value || 0),
+                        shipping_charged: parseFloat(econEditPanel.querySelector(".econ-input-ship-charged")?.value || 0),
+                        shipping_cost: parseFloat(econEditPanel.querySelector(".econ-input-ship-cost")?.value || 0),
+                        net_payout: parseFloat(econEditPanel.querySelector(".econ-input-payout")?.value || 0),
+                        refund: parseFloat(econEditPanel.querySelector(".econ-input-refund")?.value || 0),
+                        economics_manual_override: true,
+                    };
+                    const res = await fetch(`/api/listings/${listing.id}`, {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload),
+                    });
+                    const resData = await res.json();
+                    if (resData.ok && resData.listing) {
+                        loadedListings[listing.id] = { ...listing, ...resData.listing };
+                        Object.assign(listing, resData.listing);
+                        loadStats();
+                        loadListings();
+                        openListingModal(listing);
+                    }
+                } catch (err) {
+                    console.warn("Failed to save sale economics:", err);
+                } finally {
+                    econSaveBtn.disabled = false;
+                    econSaveBtn.textContent = "Save Sale Numbers";
+                }
+            });
+        }
+        if (econResetBtn) {
+            econResetBtn.addEventListener("click", async () => {
+                econResetBtn.disabled = true;
+                try {
+                    const res = await fetch(`/api/listings/${listing.id}`, {
+                        method: "PUT",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ economics_manual_override: false }),
+                    });
+                    const resData = await res.json();
+                    if (resData.ok && resData.listing) {
+                        loadedListings[listing.id] = { ...listing, ...resData.listing };
+                        Object.assign(listing, resData.listing);
+                        openListingModal(listing);
+                    }
+                } finally {
+                    econResetBtn.disabled = false;
+                }
+            });
+        }
 
         // Wire Cost & Parts Breakdown Editor
         const partsContainer = modalBody.querySelector(".detail-parts-list");
@@ -2107,21 +2184,59 @@ document.addEventListener("DOMContentLoaded", () => {
     //
     // The server does the work; this only reports it. The button borrows its own
     // label as the progress indicator because a sync of two marketplaces can run
+    // Mobile UI controls: collapsible metrics & filter drawer
+    const mobileMetricsToggle = document.getElementById("mobile-metrics-toggle");
+    const metricsCollapsible = document.getElementById("metrics-collapsible");
+    if (mobileMetricsToggle && metricsCollapsible) {
+        if (window.innerWidth <= 767) {
+            metricsCollapsible.classList.add("is-collapsed");
+            mobileMetricsToggle.setAttribute("aria-expanded", "false");
+            const span = mobileMetricsToggle.querySelector("span");
+            if (span) span.textContent = "More Stats & Chart";
+        }
+        mobileMetricsToggle.addEventListener("click", () => {
+            const collapsed = metricsCollapsible.classList.toggle("is-collapsed");
+            mobileMetricsToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+            const span = mobileMetricsToggle.querySelector("span");
+            if (span) span.textContent = collapsed ? "More Stats & Chart" : "Hide Charts";
+        });
+    }
+
+    const mobileFiltersToggle = document.getElementById("mobile-filters-toggle");
+    const toolbarFiltersCollapse = document.getElementById("toolbar-filters-collapse");
+    if (mobileFiltersToggle && toolbarFiltersCollapse) {
+        mobileFiltersToggle.addEventListener("click", () => {
+            const open = toolbarFiltersCollapse.classList.toggle("is-open");
+            mobileFiltersToggle.classList.toggle("is-open", open);
+            mobileFiltersToggle.setAttribute("aria-expanded", open ? "true" : "false");
+        });
+    }
+
+    const syncWarningBanner = document.getElementById("sync-warning-banner");
+    const syncWarningText = document.getElementById("sync-warning-text");
+    const syncWarningClose = document.getElementById("sync-warning-close");
+    if (syncWarningClose && syncWarningBanner) {
+        syncWarningClose.addEventListener("click", () => {
+            syncWarningBanner.setAttribute("hidden", "");
+        });
+    }
+
     // for tens of seconds, and a button that looks idle while the request is in
     // flight invites a second click that starts a second sync.
     const syncAllBtn = document.getElementById("sync-all-btn");
     if (syncAllBtn) {
-        const idleLabel = syncAllBtn.textContent;
+        const labelEl = syncAllBtn.querySelector("span") || syncAllBtn;
+        const idleLabel = labelEl.textContent;
         let restoreTimer = null;
 
         const setLabel = (text, ms) => {
-            syncAllBtn.textContent = text;
+            labelEl.textContent = text;
             if (restoreTimer) {
                 clearTimeout(restoreTimer);
             }
             if (ms) {
                 restoreTimer = setTimeout(() => {
-                    syncAllBtn.textContent = idleLabel;
+                    labelEl.textContent = idleLabel;
                 }, ms);
             }
         };
@@ -2148,10 +2263,20 @@ document.addEventListener("DOMContentLoaded", () => {
                         (sum, r) => sum + ((r.sales || {}).created || 0), 0);
                     const failed = (data.failed || []).length;
 
+                    // Surface any connector warnings (e.g. eBay Finances API 403)
+                    const warnings = [];
+                    Object.entries(results).forEach(([plat, r]) => {
+                        const wList = (r && r.sales && r.sales.warnings) || [];
+                        wList.forEach(w => warnings.push(`${plat.toUpperCase()}: ${w}`));
+                    });
+                    if (warnings.length && syncWarningBanner && syncWarningText) {
+                        syncWarningText.innerHTML =
+                            `${warnings.map(escapeHtml).join("<br>")} ` +
+                            `<a href="/marketplace-settings">Open My Accounts &rarr;</a>`;
+                        syncWarningBanner.removeAttribute("hidden");
+                    }
+
                     if (failed) {
-                        // Name the failures rather than reporting a bare success:
-                        // a partial sync that hides which part broke is worse than
-                        // no report at all.
                         setLabel(`${failed} of ${data.synced.length} failed`, 8000);
                         console.warn("Sync all partial:", data.results);
                     } else {
@@ -2259,26 +2384,130 @@ function renderEngagementMetrics(listing) {
 // they need naming too.
 function renderSaleEconomics(listing) {
     const payout = listing.net_payout_cents || 0;
-    if (!payout) return "";
+    if (!payout && !listing.is_sold) return "";
     const money = (cents) => `$${((cents || 0) / 100).toFixed(2)}`;
+    const priceCents = listing.price_cents || 0;
+    const origCents = listing.original_price_cents || 0;
+    const discountCents = listing.discount_cents || 0;
     const fees = listing.fees_cents || 0;
+    const adFees = listing.ad_fees_cents || 0;
     const charged = listing.shipping_charged_cents || 0;
     const cogs = (listing.purchase_price_cents || 0) + (listing.parts_cost_cents || 0);
     const postage = listing.shipping_cost_cents || 0;
-    const profit = payout - cogs - postage;
+    const refund = listing.refund_cents || 0;
+    const revenue = payout || priceCents;
+    const profit = revenue - cogs - postage - adFees - refund;
+    const margin = priceCents > 0 ? Math.round((profit / priceCents) * 1000) / 10 : 0;
     const color = profit >= 0 ? "var(--success)" : "var(--danger)";
+    const discPct = origCents > 0 && discountCents > 0
+        ? Math.round((discountCents / origCents) * 100) : 0;
+
     return `
-        <div class="detail-sale-economics">
-            <div class="detail-sale-line">
-                <span>Sale ${money(listing.price_cents)} + postage ${money(charged)}</span>
-                <span>Marketplace fees −${money(fees)}</span>
-                <span>= Payout <strong>${money(payout)}</strong></span>
+        <div class="econ-card detail-sale-economics">
+            <div class="econ-card__head">
+                <span class="econ-card__title">
+                    Sale Economics Breakdown
+                    ${listing.economics_manual_override ? '<span class="econ-badge--manual">Manual Override</span>' : ''}
+                </span>
+                <button type="button" class="btn btn--sm btn--outline detail-econ-edit-toggle">Edit Sale Numbers</button>
             </div>
-            <div class="detail-sale-line">
-                <span>− Cost of goods ${money(cogs)}</span>
-                <span>− Postage you paid ${money(postage)}</span>
-                <span>= ${profit >= 0 ? "Actual profit" : "Actual loss"}
-                    <strong style="color:${color}">${profit >= 0 ? "+" : "−"}${money(Math.abs(profit))}</strong></span>
+            <div class="econ-waterfall">
+                ${origCents > 0 && discountCents > 0 ? `
+                    <div class="econ-row econ-row--sub">
+                        <span>Original List Price</span>
+                        <strong>${money(origCents)}</strong>
+                    </div>
+                    <div class="econ-row econ-row--disc">
+                        <span>Discount / Offer Applied${discPct ? ` (${discPct}% off)` : ''}</span>
+                        <strong>−${money(discountCents)}</strong>
+                    </div>
+                ` : ''}
+                <div class="econ-row">
+                    <span>Actual Sale Price</span>
+                    <strong>${money(priceCents)}</strong>
+                </div>
+                ${charged > 0 ? `
+                    <div class="econ-row econ-row--sub">
+                        <span>+ Buyer Shipping Paid</span>
+                        <strong>+${money(charged)}</strong>
+                    </div>
+                ` : ''}
+                ${fees > 0 ? `
+                    <div class="econ-row econ-row--neg">
+                        <span>− Marketplace Fees</span>
+                        <strong>−${money(fees)}</strong>
+                    </div>
+                ` : ''}
+                ${payout > 0 ? `
+                    <div class="econ-row">
+                        <span>= Net Marketplace Payout</span>
+                        <strong>${money(payout)}</strong>
+                    </div>
+                ` : ''}
+                ${adFees > 0 ? `
+                    <div class="econ-row econ-row--neg">
+                        <span>− Promoted Listing / Ad Fees</span>
+                        <strong>−${money(adFees)}</strong>
+                    </div>
+                ` : ''}
+                ${postage > 0 ? `
+                    <div class="econ-row econ-row--neg">
+                        <span>− Postage / Label Paid</span>
+                        <strong>−${money(postage)}</strong>
+                    </div>
+                ` : ''}
+                ${cogs > 0 ? `
+                    <div class="econ-row econ-row--neg">
+                        <span>− Cost of Goods &amp; Parts</span>
+                        <strong>−${money(cogs)}</strong>
+                    </div>
+                ` : ''}
+                ${refund > 0 ? `
+                    <div class="econ-row econ-row--neg">
+                        <span>− Refund Issued</span>
+                        <strong>−${money(refund)}</strong>
+                    </div>
+                ` : ''}
+                <div class="econ-row econ-row--total">
+                    <span>${profit >= 0 ? "True Net Profit" : "True Net Loss"} (${margin}%)</span>
+                    <strong style="color:${color}">${profit >= 0 ? "+" : "−"}${money(Math.abs(profit))}</strong>
+                </div>
+            </div>
+            <div class="econ-edit-panel" hidden>
+                <div class="econ-edit-grid">
+                    <div class="econ-field">
+                        <label>Discount ($)</label>
+                        <input type="number" step="0.01" min="0" class="econ-input-discount" value="${(discountCents / 100).toFixed(2)}">
+                    </div>
+                    <div class="econ-field">
+                        <label>Marketplace Fees ($)</label>
+                        <input type="number" step="0.01" min="0" class="econ-input-fees" value="${(fees / 100).toFixed(2)}">
+                    </div>
+                    <div class="econ-field">
+                        <label>Ad / Promoted Fees ($)</label>
+                        <input type="number" step="0.01" min="0" class="econ-input-ad-fees" value="${(adFees / 100).toFixed(2)}">
+                    </div>
+                    <div class="econ-field">
+                        <label>Buyer Shipping ($)</label>
+                        <input type="number" step="0.01" min="0" class="econ-input-ship-charged" value="${(charged / 100).toFixed(2)}">
+                    </div>
+                    <div class="econ-field">
+                        <label>Seller Postage Paid ($)</label>
+                        <input type="number" step="0.01" min="0" class="econ-input-ship-cost" value="${(postage / 100).toFixed(2)}">
+                    </div>
+                    <div class="econ-field">
+                        <label>Net Payout ($)</label>
+                        <input type="number" step="0.01" min="0" class="econ-input-payout" value="${(payout / 100).toFixed(2)}">
+                    </div>
+                    <div class="econ-field">
+                        <label>Refund Issued ($)</label>
+                        <input type="number" step="0.01" min="0" class="econ-input-refund" value="${(refund / 100).toFixed(2)}">
+                    </div>
+                </div>
+                <div class="modal-action-group" style="justify-content: flex-end;">
+                    ${listing.economics_manual_override ? '<button type="button" class="btn btn--sm btn--outline detail-econ-reset-btn">Re-enable Auto Sync</button>' : ''}
+                    <button type="button" class="btn btn--sm btn--primary detail-econ-save-btn">Save Sale Numbers</button>
+                </div>
             </div>
         </div>`;
 }
@@ -2757,7 +2986,7 @@ function renderCard(listing) {
     // Everything spent on a sale: cost of goods plus the postage the seller paid.
     // Shown as its own figure so the profit is visibly the payout less this, rather
     // than a number that appears from nowhere.
-    const costsOnSale = (listing.total_cost_cents || 0) + (listing.shipping_cost_cents || 0);
+    const costsOnSale = (listing.total_cost_cents || 0) + (listing.shipping_cost_cents || 0) + (listing.ad_fees_cents || 0) + (listing.refund_cents || 0);
 
     // Free shipping is worth flagging: it is money the seller has decided to
     // absorb, and it changes what a sale is worth before anything else is
@@ -2842,7 +3071,7 @@ function renderCard(listing) {
             </div>
             <div class="card-body">
                 <h3 class="card-title">${escapeHtml(listing.title || "Untitled")}</h3>
-                <p class="card-price">${escapeHtml(price)}</p>
+                <p class="card-price">${listing.discount_cents > 0 && listing.original_price_cents > listing.price_cents ? `<span class="price-orig-strike">$${(listing.original_price_cents / 100).toFixed(2)}</span>` : ""}${escapeHtml(price)}${listing.discount_cents > 0 && listing.original_price_cents > 0 ? ` <span class="badge-discount">−${Math.round((listing.discount_cents / listing.original_price_cents) * 100)}%</span>` : ""}</p>
                 ${delistAlert}
                 ${costLine}
                 <div class="card-flags">

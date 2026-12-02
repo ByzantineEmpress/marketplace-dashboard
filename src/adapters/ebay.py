@@ -2071,37 +2071,43 @@ class eBayAdapter(MarketplaceAdapter):
         except Exception as exc:
             self.last_error = f"eBay sale images failed: {exc}"
 
-        # Actual postage paid, from the payment ledger. Same reasoning: a missing
-        # figure must not cost us the sale.
+        # Actual postage paid, carrier adjustments, promoted listing ad fees,
+        # and settled payout/refunds from the Finances payment ledger.
+        warnings: List[str] = []
         try:
-            shipping_by_order = self._fetch_shipping_costs(headers, since)
-            self._attach_shipping_costs(sales, shipping_by_order)
+            finances = self._fetch_finances_summary(headers, since)
+            if finances.get("warning"):
+                warnings.append(finances["warning"])
+            self._attach_finances_summary(sales, finances)
         except Exception as exc:
-            self.last_error = f"eBay shipping costs failed: {exc}"
+            self.last_error = f"eBay finances sync failed: {exc}"
+            warnings.append(f"Could not read eBay Finances ledger: {exc}")
 
         applied = self.record_sales(db, sales, owner_user_id=user_id)
-        return {"supported": True, "success": True, "fetched": len(sales),
-                "recorded": applied["recorded"], "created": applied["created"]}
+        result = {"supported": True, "success": True, "fetched": len(sales),
+                  "recorded": applied["recorded"], "created": applied["created"]}
+        if warnings:
+            result["warnings"] = warnings
+        return result
 
-    def _fetch_shipping_costs(self, headers: dict, since: str) -> dict:
-        """What was actually paid for postage, per order, from the Finances API.
-
-        An order records what the BUYER paid for shipping, never what the seller
-        paid to ship it. A label bought through eBay is a separate money movement
-        that only the Finances API reports, so without this every sale looks more
-        profitable than it was by the cost of its label.
+    def _fetch_finances_summary(self, headers: dict, since: str) -> dict:
+        """Pull shipping labels, carrier adjustments, ad fees, refunds, and
+        settled sale payouts per order from the eBay Finances API.
 
         Served from ``apiz.ebay.com`` — the Finances API is not on the usual host,
         and asking the wrong one answers with an empty 404.
-
-        Returns ``{orderId: cents}``. Empty on failure, so a missing scope or an
-        empty ledger leaves the figure at zero rather than breaking a sync.
         """
-        costs: Dict[str, int] = {}
+        shipping: Dict[str, int] = {}
+        ad_fees: Dict[str, int] = {}
+        refunds: Dict[str, int] = {}
+        sale_payouts: Dict[str, int] = {}
+        sale_fees: Dict[str, int] = {}
+        warning: str = ""
+
         offset = 0
         page_size = 100
         try:
-            while offset < 2000:
+            while offset < 5000:
                 resp = httpx.get(
                     f"{EBAY_APIZ_BASE}/sell/finances/v1/transaction",
                     headers=headers,
@@ -2109,32 +2115,143 @@ class eBayAdapter(MarketplaceAdapter):
                             "filter": f"transactionDate:[{since}..]"},
                     timeout=60,
                 )
+                if resp.status_code in (401, 403):
+                    warning = (
+                        "eBay Finances API access denied (HTTP "
+                        f"{resp.status_code}). Reconnect eBay in My Accounts to "
+                        "enable automatic shipping label, adjustment & ad fee tracking."
+                    )
+                    break
                 if resp.status_code != 200:
-                    return costs
+                    warning = f"eBay Finances API returned HTTP {resp.status_code}."
+                    break
+
                 transactions = (resp.json() or {}).get("transactions") or []
                 for txn in transactions:
                     if not isinstance(txn, dict):
                         continue
-                    if (txn.get("transactionType") or "").upper() != "SHIPPING_LABEL":
-                        continue
+                    txn_type = (txn.get("transactionType") or "").upper()
                     order_id = txn.get("orderId") or ""
                     if not order_id:
+                        # Some non-sale charges reference orderId inside references[]
+                        for ref in (txn.get("references") or []):
+                            if isinstance(ref, dict) and (ref.get("referenceType") or "").upper() == "ORDER_ID":
+                                order_id = ref.get("referenceId") or ""
+                                if order_id:
+                                    break
+                    if not order_id:
                         continue
-                    # Direction is a bookingEntry, not the sign: a label is
-                    # reported as a positive amount marked DEBIT. A CREDIT is a
-                    # reversed or refunded label and reduces the cost. An order
-                    # can carry several labels, so they accumulate.
+
+                    booking = (txn.get("bookingEntry") or "").upper()
                     amount = abs(_money(txn.get("amount")))
-                    if (txn.get("bookingEntry") or "").upper() == "CREDIT":
-                        costs[order_id] = costs.get(order_id, 0) - amount
-                    else:
-                        costs[order_id] = costs.get(order_id, 0) + amount
+
+                    if txn_type == "SHIPPING_LABEL":
+                        if booking == "CREDIT":
+                            shipping[order_id] = shipping.get(order_id, 0) - amount
+                        else:
+                            shipping[order_id] = shipping.get(order_id, 0) + amount
+
+                    elif txn_type == "NON_SALE_CHARGE":
+                        fee_type = (txn.get("feeType") or "").upper()
+                        memo = (txn.get("transactionMemo") or "").upper()
+                        is_shipping_adj = any(
+                            kw in fee_type or kw in memo
+                            for kw in ("SHIPPING", "POSTAGE", "CARRIER", "LABEL", "UNDERPAID")
+                        )
+                        delta = -amount if booking == "CREDIT" else amount
+                        if is_shipping_adj:
+                            shipping[order_id] = shipping.get(order_id, 0) + delta
+                        else:
+                            # Promoted Listings (AD_FEE), express payout, etc.
+                            ad_fees[order_id] = ad_fees.get(order_id, 0) + delta
+
+                    elif txn_type == "SALE":
+                        # Settled payout & total marketplace fee from the ledger.
+                        if booking == "CREDIT" and amount > 0:
+                            sale_payouts[order_id] = sale_payouts.get(order_id, 0) + amount
+                        fee_amt = abs(_money(txn.get("totalFeeAmount")))
+                        if fee_amt > 0:
+                            sale_fees[order_id] = sale_fees.get(order_id, 0) + fee_amt
+
+                    elif txn_type == "REFUND":
+                        if booking == "DEBIT" and amount > 0:
+                            refunds[order_id] = refunds.get(order_id, 0) + amount
+
+                    elif txn_type == "CREDIT":
+                        # Fee credit reduces marketplace fees for that order.
+                        if booking == "CREDIT" and amount > 0:
+                            sale_fees[order_id] = max(0, sale_fees.get(order_id, 0) - amount)
+
                 if len(transactions) < page_size:
                     break
                 offset += page_size
-        except Exception:
-            return costs
-        return costs
+        except Exception as exc:
+            warning = f"eBay Finances ledger error: {exc}"
+
+        return {
+            "shipping_by_order": shipping,
+            "ad_fees_by_order": ad_fees,
+            "refunds_by_order": refunds,
+            "sale_payouts_by_order": sale_payouts,
+            "sale_fees_by_order": sale_fees,
+            "warning": warning,
+        }
+
+    def _fetch_shipping_costs(self, headers: dict, since: str) -> dict:
+        """What was actually paid for postage, per order, from the Finances API.
+
+        Returns ``{orderId: cents}``. Empty on failure, so a missing scope or an
+        empty ledger leaves the figure at zero rather than breaking a sync.
+        """
+        summary = self._fetch_finances_summary(headers, since)
+        return summary.get("shipping_by_order") or {}
+
+    def _attach_finances_summary(self, sales: List[dict], finances: dict) -> int:
+        """Spread Finances API shipping labels/adjustments, ad fees, refunds,
+        and settled sale payouts across each order's line items."""
+        attached = self._attach_shipping_costs(sales, finances.get("shipping_by_order") or {})
+
+        grouped: Dict[str, List[dict]] = {}
+        for sale in sales:
+            oid = sale.get("order_id") or ""
+            if oid:
+                grouped.setdefault(oid, []).append(sale)
+
+        ad_fees_map = finances.get("ad_fees_by_order") or {}
+        refunds_map = finances.get("refunds_by_order") or {}
+        payouts_map = finances.get("sale_payouts_by_order") or {}
+        fees_map = finances.get("sale_fees_by_order") or {}
+
+        def _allocate(group: List[dict], total: int, key: str, only_if_greater: bool = False):
+            if total <= 0:
+                return
+            basis = sum(s.get("price_cents") or 0 for s in group) or 1
+            left = total
+            for index, sale in enumerate(group):
+                if index == len(group) - 1:
+                    share = left
+                else:
+                    share = int(round(total * (sale.get("price_cents") or 0) / basis))
+                    left -= share
+                share = max(0, share)
+                if only_if_greater:
+                    if share > (sale.get(key) or 0):
+                        sale[key] = share
+                else:
+                    sale[key] = share
+
+        for order_id, group in grouped.items():
+            if ad_fees_map.get(order_id, 0) > 0:
+                _allocate(group, ad_fees_map[order_id], "ad_fees_cents")
+            if refunds_map.get(order_id, 0) > 0:
+                _allocate(group, refunds_map[order_id], "refund_cents", only_if_greater=True)
+            if payouts_map.get(order_id, 0) > 0:
+                # Settled payout from Finances API is authoritative (reflects discounts & adjustments).
+                _allocate(group, payouts_map[order_id], "net_payout_cents")
+            if fees_map.get(order_id, 0) > 0:
+                _allocate(group, fees_map[order_id], "fees_cents")
+
+        return attached
 
     def _attach_shipping_costs(self, sales: List[dict], shipping_by_order: dict) -> int:
         """Spread each order's label cost across its line items.
@@ -2243,8 +2360,13 @@ class eBayAdapter(MarketplaceAdapter):
     def _sales_from_order(self, order: dict) -> List[dict]:
         """One entry per order line item, shaped for record_sales().
 
-        ``lineItemCost`` is the total for the line, so it doubles as both the
-        sale price and the revenue share.
+        Accounts for promotional/coupon/offer discounts (``discountedLineItemCost``,
+        ``appliedPromotions``, and ``pricingSummary.priceDiscount``) so ``price_cents``
+        reflects the REAL post-discount sale price, while ``original_price_cents``
+        and ``discount_cents`` preserve what was discounted.
+
+        Cancelled orders are skipped. Partial/full refunds in ``paymentSummary.refunds``
+        are allocated across line items.
 
         Fees and the payout are reported per ORDER, not per item, so they are
         allocated across the line items by their share of the order. The last
@@ -2252,6 +2374,14 @@ class eBayAdapter(MarketplaceAdapter):
         add back up to the order total instead of drifting a penny at a time.
         """
         from datetime import datetime
+
+        # Skip cancelled or failed-payment orders so they are never counted as revenue.
+        cancel_state = ((order.get("cancelStatus") or {}).get("cancelState") or "").upper()
+        if cancel_state == "CANCELED":
+            return []
+        payment_status = (order.get("orderPaymentStatus") or "").upper()
+        if payment_status == "FAILED":
+            return []
 
         sold_at = None
         created = order.get("creationDate") or ""
@@ -2274,23 +2404,79 @@ class eBayAdapter(MarketplaceAdapter):
                     or (order.get("totalMarketplaceFee") or {}).get("currency")
                     or "CAD")
 
-        totals = [_money(li.get("lineItemCost")) for li in lines]
-        basis = sum(totals) or 1
+        # Per-line pre-discount cost and line-level discounts (e.g. 10% off markdown / promo)
+        original_totals: List[int] = []
+        actual_totals: List[int] = []
+        line_discounts: List[int] = []
+
+        for li in lines:
+            orig = _money(li.get("lineItemCost"))
+            discounted = _money(li.get("discountedLineItemCost"))
+            promo_disc = sum(
+                abs(_money(p.get("discountAmount")))
+                for p in (li.get("appliedPromotions") or [])
+                if isinstance(p, dict)
+            )
+            if 0 < discounted < orig:
+                disc = orig - discounted
+                actual = discounted
+            elif promo_disc > 0:
+                disc = min(orig, promo_disc)
+                actual = max(0, orig - disc)
+            else:
+                disc = 0
+                actual = orig
+            original_totals.append(orig)
+            actual_totals.append(actual)
+            line_discounts.append(disc)
+
+        # Order-level discount (e.g. coupon / order discount in pricingSummary.priceDiscount)
+        order_price_discount = abs(_money(pricing.get("priceDiscount")))
+        extra_order_discount = max(0, order_price_discount - sum(line_discounts))
+        if extra_order_discount > 0:
+            disc_basis = sum(actual_totals) or 1
+            disc_left = extra_order_discount
+            for idx in range(len(lines)):
+                if idx == len(lines) - 1:
+                    d_share = disc_left
+                else:
+                    d_share = int(round(extra_order_discount * (actual_totals[idx] / disc_basis)))
+                    disc_left -= d_share
+                d_share = min(actual_totals[idx], max(0, d_share))
+                actual_totals[idx] -= d_share
+                line_discounts[idx] += d_share
+
+        # Order-level refunds (partial or full)
+        order_refund = sum(
+            abs(_money(r.get("amount")))
+            for r in (payment.get("refunds") or [])
+            if isinstance(r, dict) and (r.get("refundStatus") or "").upper() != "FAILED"
+        )
+
+        basis = sum(actual_totals) or sum(original_totals) or 1
 
         sales = []
-        fee_left, ship_left, payout_left = order_fee, order_shipping, order_payout
-        for index, (line, line_total) in enumerate(zip(lines, totals)):
+        fee_left, ship_left, payout_left, refund_left = (
+            order_fee, order_shipping, order_payout, order_refund
+        )
+        for index, (line, line_actual, line_orig, line_disc) in enumerate(
+            zip(lines, actual_totals, original_totals, line_discounts)
+        ):
             last = index == len(lines) - 1
             if last:
-                fee, ship_alloc, payout = fee_left, ship_left, payout_left
+                fee, ship_alloc, payout, refund_alloc = (
+                    fee_left, ship_left, payout_left, refund_left
+                )
             else:
-                share = line_total / basis
+                share = (line_actual or line_orig) / basis
                 fee = int(round(order_fee * share))
                 ship_alloc = int(round(order_shipping * share))
                 payout = int(round(order_payout * share))
+                refund_alloc = int(round(order_refund * share))
                 fee_left -= fee
                 ship_left -= ship_alloc
                 payout_left -= payout
+                refund_left -= refund_alloc
 
             # The line's own shipping charge is more precise than the allocated
             # share when eBay provides it.
@@ -2300,7 +2486,9 @@ class eBayAdapter(MarketplaceAdapter):
             sales.append({
                 "platform_listing_id": str(line.get("legacyItemId")),
                 "title": line.get("title") or "",
-                "price_cents": line_total,
+                "price_cents": max(0, line_actual),
+                "original_price_cents": line_orig if line_disc > 0 else 0,
+                "discount_cents": max(0, line_disc),
                 "currency": currency,
                 "sold_at": sold_at,
                 "quantity": int(line.get("quantity") or 1),
@@ -2308,6 +2496,7 @@ class eBayAdapter(MarketplaceAdapter):
                 "fees_cents": max(0, fee),
                 "shipping_charged_cents": max(0, shipping_charged),
                 "net_payout_cents": max(0, payout),
+                "refund_cents": max(0, refund_alloc),
             })
         return sales
 

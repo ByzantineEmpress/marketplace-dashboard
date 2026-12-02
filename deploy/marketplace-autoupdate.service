@@ -1,0 +1,10 @@
+[Unit]
+Description=Auto-update Marketplace Dashboard from GitHub main
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/marketplace-auto-update
+StandardOutput=journal
+StandardError=journal

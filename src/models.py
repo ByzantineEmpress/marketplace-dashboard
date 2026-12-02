@@ -153,6 +153,9 @@ class Listing(Base):
     # Pricing
     price_raw = Column(String(50), nullable=True)  # e.g. "CAD 19.99"
     price_cents = Column(Integer, nullable=False, default=0)
+    # Pre-discount list price when a promotional discount / offer was applied.
+    original_price_cents = Column(Integer, nullable=False, default=0)
+    discount_cents = Column(Integer, nullable=False, default=0)
     currency = Column(String(10), nullable=True, default="CAD")
 
     # Cost & Investment Tracking (COGS)
@@ -170,9 +173,13 @@ class Listing(Base):
     # The marketplace reports what it actually paid out, which is the only figure
     # that yields real profit.
     fees_cents = Column(Integer, nullable=False, default=0)              # marketplace's cut
+    ad_fees_cents = Column(Integer, nullable=False, default=0)           # promoted listings / ad fees
     shipping_charged_cents = Column(Integer, nullable=False, default=0)  # buyer paid
-    shipping_cost_cents = Column(Integer, nullable=False, default=0)     # seller paid
+    shipping_cost_cents = Column(Integer, nullable=False, default=0)     # seller paid (label + adjustments)
+    refund_cents = Column(Integer, nullable=False, default=0)            # partial/full refund issued
     net_payout_cents = Column(Integer, nullable=False, default=0)        # actually received
+    order_id = Column(String(100), nullable=True)                        # platform order / receipt id
+    economics_manual_override = Column(Boolean, nullable=False, default=False)
     # Whether the listing advertises free shipping. Nullable on purpose: three
     # states matter — yes, no, and the platform did not say. A calculated-shipping
     # eBay listing returns no shipping option at all until a buyer's location is
@@ -259,21 +266,31 @@ class Listing(Base):
 
     @property
     def actual_profit_cents(self) -> int:
-        """Profit after fees, postage and cost of goods.
+        """Profit after fees, ad fees, postage, refunds and cost of goods.
 
         Only postage the seller paid out of pocket is subtracted, because the
         marketplace's payout already has its own fee and the buyer's shipping
-        handled. Packaging and out-of-band labels live in shipping_cost_cents.
+        handled. Packaging, labels, and carrier adjustments live in
+        shipping_cost_cents; promoted listing / ad fees live in ad_fees_cents;
+        post-sale partial refunds live in refund_cents.
         """
         return (self.actual_revenue_cents
                 - self.total_cost_cents
-                - (self.shipping_cost_cents or 0))
+                - (self.shipping_cost_cents or 0)
+                - (self.ad_fees_cents or 0)
+                - (self.refund_cents or 0))
 
     @property
     def profit_margin_pct(self) -> float:
         if not self.price_cents or self.price_cents <= 0:
             return 0.0
         return round((self.net_profit_cents / self.price_cents) * 100, 1)
+
+    @property
+    def actual_margin_pct(self) -> float:
+        if not self.price_cents or self.price_cents <= 0:
+            return 0.0
+        return round((self.actual_profit_cents / self.price_cents) * 100, 1)
 
     @property
     def platforms(self) -> list:
@@ -294,6 +311,10 @@ class Listing(Base):
             "description": self.description,
             "price_raw": self.price_raw,
             "price_cents": self.price_cents,
+            "original_price_cents": self.original_price_cents or 0,
+            "original_price": round((self.original_price_cents or 0) / 100, 2),
+            "discount_cents": self.discount_cents or 0,
+            "discount": round((self.discount_cents or 0) / 100, 2),
             "currency": self.currency or "CAD",
             "purchase_price_cents": self.purchase_price_cents or 0,
             "purchase_price": round((self.purchase_price_cents or 0) / 100, 2),
@@ -311,17 +332,24 @@ class Listing(Base):
             "profit_margin_pct": self.profit_margin_pct,
             "fees_cents": self.fees_cents or 0,
             "fees": round((self.fees_cents or 0) / 100, 2),
+            "ad_fees_cents": self.ad_fees_cents or 0,
+            "ad_fees": round((self.ad_fees_cents or 0) / 100, 2),
             "shipping_charged_cents": self.shipping_charged_cents or 0,
             "shipping_charged": round((self.shipping_charged_cents or 0) / 100, 2),
             "shipping_cost_cents": self.shipping_cost_cents or 0,
             "shipping_cost": round((self.shipping_cost_cents or 0) / 100, 2),
+            "refund_cents": self.refund_cents or 0,
+            "refund": round((self.refund_cents or 0) / 100, 2),
             "net_payout_cents": self.net_payout_cents or 0,
             "net_payout": round((self.net_payout_cents or 0) / 100, 2),
+            "order_id": self.order_id,
+            "economics_manual_override": bool(self.economics_manual_override),
             # None means the platform never said, which is different from "no".
             "free_shipping": self.free_shipping,
             "actual_revenue": round(self.actual_revenue_cents / 100, 2),
             "actual_profit_cents": self.actual_profit_cents,
             "actual_profit": round(self.actual_profit_cents / 100, 2),
+            "actual_margin_pct": self.actual_margin_pct,
             "status": self.status,
             "is_sold": bool(self.is_sold),
             "sold_at": self.sold_at.isoformat() if self.sold_at else None,

@@ -989,5 +989,125 @@ class ListingsSortTest(unittest.TestCase):
         self.assertEqual(self.client.get("/api/listings?sort=").status_code, 200)
 
 
+class TrueEconomicsReworkTest(unittest.TestCase):
+    """Covers real post-discount sale prices, carrier shipping overages,
+    promoted listing ad fees, refunds, cancelled order filtering, Etsy
+    discounts, Finances API 403 warning surfacing, and manual overrides."""
+
+    def test_ebay_10_percent_off_discounted_line_item_cost(self):
+        from src.adapters.ebay import eBayAdapter
+        adapter = eBayAdapter()
+        order = {
+            "orderId": "11-22222-33333",
+            "creationDate": "2026-11-15T14:20:00.000Z",
+            "orderPaymentStatus": "PAID",
+            "totalMarketplaceFee": {"value": "13.50", "currency": "CAD"},
+            "pricingSummary": {
+                "total": {"value": "105.00", "currency": "CAD"},
+                "deliveryCost": {"value": "15.00", "currency": "CAD"},
+            },
+            "paymentSummary": {
+                "totalDueSeller": {"value": "91.50", "currency": "CAD"},
+            },
+            "lineItems": [{
+                "legacyItemId": "999000111",
+                "title": "Vintage Camera 10% Off",
+                "quantity": 1,
+                "lineItemCost": {"value": "100.00", "currency": "CAD"},
+                "discountedLineItemCost": {"value": "90.00", "currency": "CAD"},
+            }],
+        }
+        sales = adapter._sales_from_order(order)
+        self.assertEqual(len(sales), 1)
+        s = sales[0]
+        self.assertEqual(s["price_cents"], 9000)
+        self.assertEqual(s["original_price_cents"], 10000)
+        self.assertEqual(s["discount_cents"], 1000)
+        self.assertEqual(s["net_payout_cents"], 9150)
+
+    def test_ebay_cancelled_order_is_skipped(self):
+        from src.adapters.ebay import eBayAdapter
+        adapter = eBayAdapter()
+        order = {
+            "orderId": "11-99999-00000",
+            "cancelStatus": {"cancelState": "CANCELED"},
+            "lineItems": [{
+                "legacyItemId": "999000222",
+                "title": "Cancelled Item",
+                "lineItemCost": {"value": "50.00", "currency": "CAD"},
+            }],
+        }
+        self.assertEqual(adapter._sales_from_order(order), [])
+
+    def test_ebay_finances_captures_shipping_overage_ad_fees_and_403_warning(self):
+        from unittest.mock import patch, MagicMock
+        from src.adapters.ebay import eBayAdapter
+        adapter = eBayAdapter()
+
+        # 1. Shipping label ($12.00) + carrier postage overage ($3.50) + Promoted Listings ad fee ($4.25)
+        fake_resp = MagicMock()
+        fake_resp.status_code = 200
+        fake_resp.json.return_value = {
+            "transactions": [
+                {
+                    "transactionType": "SHIPPING_LABEL",
+                    "orderId": "ORD-1",
+                    "bookingEntry": "DEBIT",
+                    "amount": {"value": "12.00", "currency": "CAD"},
+                },
+                {
+                    "transactionType": "NON_SALE_CHARGE",
+                    "orderId": "ORD-1",
+                    "bookingEntry": "DEBIT",
+                    "feeType": "SHIPPING_LABEL_ADJUSTMENT",
+                    "transactionMemo": "USPS carrier underpaid postage",
+                    "amount": {"value": "3.50", "currency": "CAD"},
+                },
+                {
+                    "transactionType": "NON_SALE_CHARGE",
+                    "orderId": "ORD-1",
+                    "bookingEntry": "DEBIT",
+                    "feeType": "AD_FEE",
+                    "amount": {"value": "4.25", "currency": "CAD"},
+                },
+            ]
+        }
+        with patch("src.adapters.ebay.httpx.get", return_value=fake_resp):
+            summary = adapter._fetch_finances_summary({}, "2026-11-01T00:00:00.000Z")
+
+        self.assertEqual(summary["shipping_by_order"]["ORD-1"], 1550)
+        self.assertEqual(summary["ad_fees_by_order"]["ORD-1"], 425)
+        self.assertEqual(summary["warning"], "")
+
+        # 2. HTTP 403 surfaces a clear warning instead of silently failing
+        denied = MagicMock()
+        denied.status_code = 403
+        with patch("src.adapters.ebay.httpx.get", return_value=denied):
+            summary_403 = adapter._fetch_finances_summary({}, "2026-11-01T00:00:00.000Z")
+        self.assertIn("403", summary_403["warning"])
+
+    def test_etsy_receipt_discount_amt_captured(self):
+        from src.adapters.etsy import EtsyAdapter
+        adapter = EtsyAdapter()
+        receipt = {
+            "receipt_id": 777111,
+            "created_timestamp": 1700000000,
+            "grandtotal": {"amount": 4500, "currency_code": "CAD"},
+            "discount_amt": {"amount": 500, "currency_code": "CAD"},
+            "total_shipping_cost": {"amount": 0, "currency_code": "CAD"},
+            "transactions": [{
+                "listing_id": 555001,
+                "title": "Handmade Mug",
+                "quantity": 1,
+                "price": {"amount": 5000, "currency_code": "CAD"},
+            }],
+        }
+        sales = adapter._sales_from_receipt(receipt, {777111: 400}, {777111: 900})
+        self.assertEqual(len(sales), 1)
+        self.assertEqual(sales[0]["price_cents"], 4500)
+        self.assertEqual(sales[0]["original_price_cents"], 5000)
+        self.assertEqual(sales[0]["discount_cents"], 500)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
