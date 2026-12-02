@@ -23,17 +23,17 @@ if [ ! -d "$REPO_DIR/.git" ]; then
 fi
 
 cd "$REPO_DIR"
-git config --global --add safe.directory "$REPO_DIR" 2>/dev/null || true
+GIT="git -c safe.directory=$REPO_DIR"
 
 # Fetch latest from origin as the repo owner (ubuntu) so .git object permissions stay clean.
 if id ubuntu >/dev/null 2>&1; then
     su -s /bin/bash ubuntu -c "cd '$REPO_DIR' && git fetch origin '$BRANCH' --quiet"
 else
-    git fetch origin "$BRANCH" --quiet
+    $GIT fetch origin "$BRANCH" --quiet
 fi
 
-LOCAL_SHA="$(git rev-parse HEAD)"
-REMOTE_SHA="$(git rev-parse "origin/$BRANCH")"
+LOCAL_SHA="$($GIT rev-parse HEAD)"
+REMOTE_SHA="$($GIT rev-parse "origin/$BRANCH")"
 
 if [ "$LOCAL_SHA" = "$REMOTE_SHA" ]; then
     exit 0
