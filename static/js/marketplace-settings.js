@@ -285,45 +285,65 @@
 
         syncBtn.addEventListener("click", function () {
             syncBtn.disabled = true;
+            note.className = "sync-note";
             note.textContent = "Syncing\u2026";
             fetch("/api/accounts/sync", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ platform: platform }),
             })
-                .then(function (res) { return res.json().then(function (d) { return [res, d]; }); })
+                .then(function (res) {
+                    return res.json().catch(function () { return {}; }).then(function (d) {
+                        return [res, d];
+                    });
+                })
                 .then(function (pair) {
-                    const res = pair[0], data = pair[1];
-                    if (!res.ok || !data.ok) {
-                        note.textContent = "Sync failed: " + (data.error || "HTTP " + res.status);
+                    const res = pair[0], data = pair[1] || {};
+                    const r = data.result || {};
+                    const errs = [];
+                    if (data.error) errs.push(data.error);
+                    if (Array.isArray(r.errors)) {
+                        r.errors.forEach(function (e) { if (e && errs.indexOf(e) === -1) errs.push(e); });
+                    }
+                    if (r.error && errs.indexOf(r.error) === -1) errs.push(r.error);
+                    if (r.sales && r.sales.supported && !r.sales.success && r.sales.error) {
+                        const sErr = "Sales sync: " + r.sales.error;
+                        if (errs.indexOf(sErr) === -1) errs.push(sErr);
+                    }
+
+                    if (!res.ok || !data.ok || errs.length) {
+                        const needsConnect = errs.some(function (e) {
+                            return /access token|401|403|unauthori/i.test(e);
+                        });
+                        note.className = "sync-note sync-note--error";
+                        note.textContent = needsConnect
+                            ? "Sync failed: " + (errs.join("; ") || "Authorisation expired") + " — press Connect to re-authorise."
+                            : "Sync failed: " + (errs.join("; ") || "HTTP " + res.status);
                         return;
                     }
-                    const r = data.result || {};
-                    if (r.errors && r.errors.length) {
-                        // The common case is "no token yet", so point at the
-                        // button that fixes it rather than echoing jargon.
-                        const needsConnect = r.errors.some(function (e) {
-                            return /access token/i.test(e);
-                        });
-                        note.textContent = needsConnect
-                            ? "Not authorised yet \u2014 press Connect to grant access to your shop."
-                            : "Sync reported: " + r.errors.join("; ");
+
+                    const warnings = (r.sales && Array.isArray(r.sales.warnings)) ? r.sales.warnings : [];
+                    let message = "Synced " + (r.listings_fetched || 0) + " listing(s), "
+                        + (r.listings_added || 0) + " new";
+                    if (r.listings_updated) {
+                        message += ", " + r.listings_updated + " updated";
+                    }
+                    if (r.listings_failed) {
+                        message += ", " + r.listings_failed + " FAILED";
+                    }
+                    if (r.sales && r.sales.supported) {
+                        message += " · " + (r.sales.fetched || 0) + " sales checked";
+                    }
+                    if (warnings.length) {
+                        note.className = "sync-note sync-note--warn";
+                        note.textContent = message + " — Warning: " + warnings.join("; ");
                     } else {
-                        // Include the failure count. Reporting "0 new" while
-                        // hundreds were rejected is exactly what hid a schema
-                        // mismatch for several rounds.
-                        let message = "Synced " + (r.listings_fetched || 0) + " listing(s), "
-                            + (r.listings_added || 0) + " new";
-                        if (r.listings_updated) {
-                            message += ", " + r.listings_updated + " updated";
-                        }
-                        if (r.listings_failed) {
-                            message += ", " + r.listings_failed + " FAILED";
-                        }
+                        note.className = "sync-note sync-note--ok";
                         note.textContent = message + ".";
                     }
                 })
                 .catch(function (err) {
+                    note.className = "sync-note sync-note--error";
                     note.textContent = "Sync failed: " + err.message;
                 })
                 .then(function () { syncBtn.disabled = false; });

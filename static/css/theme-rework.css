@@ -590,6 +590,46 @@ h1, h2, h3, .nav-title, .stat-value, .hero-title {
     line-height: 1.45;
 }
 
+.sync-warning-banner--error {
+    background: var(--danger-soft);
+    border-color: rgba(244, 63, 94, 0.42);
+}
+
+.sync-warning-banner--error .sync-warning-banner__icon {
+    color: var(--danger);
+}
+
+.sync-note {
+    margin-top: 10px;
+    font-size: 13px;
+    line-height: 1.45;
+    border-radius: 10px;
+}
+
+.sync-note--error {
+    padding: 10px 13px;
+    background: var(--danger-soft);
+    border: 1px solid rgba(244, 63, 94, 0.4);
+    color: var(--danger);
+    font-weight: 500;
+}
+
+.sync-note--warn {
+    padding: 10px 13px;
+    background: var(--warning-soft);
+    border: 1px solid rgba(245, 158, 11, 0.4);
+    color: var(--warning);
+    font-weight: 500;
+}
+
+.sync-note--ok {
+    padding: 10px 13px;
+    background: var(--success-soft);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    color: var(--success);
+    font-weight: 500;
+}
+
 .sync-warning-banner__icon {
     color: var(--warning);
     flex-shrink: 0;

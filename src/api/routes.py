@@ -3312,7 +3312,17 @@ async def sync_account(body: dict, db: Session = Depends(get_db), user: dict = D
         # Same reasoning as sync-all: this blocks for as long as the marketplace
         # takes to answer, so it must not hold the event loop.
         result = await asyncio.to_thread(sync_one_for_user, user["id"], platform)
-        return {"ok": not result.get("errors"), "platform": platform, "result": result}
+        err_list = list(result.get("errors") or [])
+        if result.get("error"):
+            err_list.append(str(result["error"]))
+        sales = result.get("sales") or {}
+        if sales.get("supported") and not sales.get("success") and sales.get("error"):
+            err_list.append(f"Sales sync: {sales['error']}")
+        ok = len(err_list) == 0
+        payload = {"ok": ok, "platform": platform, "result": result}
+        if err_list:
+            payload["error"] = "; ".join(err_list)
+        return payload
     except Exception as e:
         return JSONResponse(status_code=500, content={"ok": False, "error": str(e)})
 

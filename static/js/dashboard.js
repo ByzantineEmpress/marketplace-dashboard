@@ -2254,6 +2254,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
                 if (!res.ok) {
                     setLabel("Sync failed", 6000);
+                    if (syncWarningBanner && syncWarningText) {
+                        syncWarningBanner.classList.add("sync-warning-banner--error");
+                        syncWarningText.innerHTML =
+                            `<strong>Sync failed:</strong> ${escapeHtml(data.error || `HTTP ${res.status}`)} ` +
+                            `<a href="/marketplace-settings">Check My Accounts &rarr;</a>`;
+                        syncWarningBanner.removeAttribute("hidden");
+                    }
                     console.warn("Sync all failed:", data.error || res.status);
                 } else {
                     const results = data.results || {};
@@ -2263,21 +2270,44 @@ document.addEventListener("DOMContentLoaded", () => {
                         (sum, r) => sum + ((r.sales || {}).created || 0), 0);
                     const failed = (data.failed || []).length;
 
-                    // Surface any connector warnings (e.g. eBay Finances API 403)
-                    const warnings = [];
+                    // Collect both hard errors and connector warnings
+                    const errorLines = [];
+                    const warningLines = [];
                     Object.entries(results).forEach(([plat, r]) => {
+                        const label = plat.toUpperCase();
+                        if (r && Array.isArray(r.errors) && r.errors.length) {
+                            errorLines.push(`${label}: ${r.errors.join("; ")}`);
+                        } else if (r && r.error) {
+                            errorLines.push(`${label}: ${r.error}`);
+                        }
+                        if (r && r.sales && r.sales.supported && !r.sales.success && r.sales.error) {
+                            errorLines.push(`${label} sales: ${r.sales.error}`);
+                        }
                         const wList = (r && r.sales && r.sales.warnings) || [];
-                        wList.forEach(w => warnings.push(`${plat.toUpperCase()}: ${w}`));
+                        wList.forEach(w => warningLines.push(`${label}: ${w}`));
                     });
-                    if (warnings.length && syncWarningBanner && syncWarningText) {
-                        syncWarningText.innerHTML =
-                            `${warnings.map(escapeHtml).join("<br>")} ` +
-                            `<a href="/marketplace-settings">Open My Accounts &rarr;</a>`;
-                        syncWarningBanner.removeAttribute("hidden");
+
+                    if (syncWarningBanner && syncWarningText) {
+                        if (errorLines.length) {
+                            syncWarningBanner.classList.add("sync-warning-banner--error");
+                            const allMsgs = errorLines.concat(warningLines).map(escapeHtml).join("<br>");
+                            syncWarningText.innerHTML =
+                                `<strong>Sync error:</strong><br>${allMsgs}<br>` +
+                                `<a href="/marketplace-settings">Fix in My Accounts &rarr;</a>`;
+                            syncWarningBanner.removeAttribute("hidden");
+                        } else if (warningLines.length) {
+                            syncWarningBanner.classList.remove("sync-warning-banner--error");
+                            syncWarningText.innerHTML =
+                                `${warningLines.map(escapeHtml).join("<br>")} ` +
+                                `<a href="/marketplace-settings">Open My Accounts &rarr;</a>`;
+                            syncWarningBanner.removeAttribute("hidden");
+                        } else {
+                            syncWarningBanner.setAttribute("hidden", "");
+                        }
                     }
 
-                    if (failed) {
-                        setLabel(`${failed} of ${data.synced.length} failed`, 8000);
+                    if (failed || errorLines.length) {
+                        setLabel(`${failed || errorLines.length} sync error`, 8000);
                         console.warn("Sync all partial:", data.results);
                     } else {
                         const parts = [];
@@ -2292,6 +2322,13 @@ document.addEventListener("DOMContentLoaded", () => {
                 loadStats();
             } catch (e) {
                 setLabel("Sync failed", 6000);
+                if (syncWarningBanner && syncWarningText) {
+                    syncWarningBanner.classList.add("sync-warning-banner--error");
+                    syncWarningText.innerHTML =
+                        `<strong>Sync failed:</strong> ${escapeHtml(e.message || "Network error")} ` +
+                        `<a href="/marketplace-settings">Open My Accounts &rarr;</a>`;
+                    syncWarningBanner.removeAttribute("hidden");
+                }
                 console.warn("Sync all errored:", e);
             } finally {
                 syncAllBtn.disabled = false;
