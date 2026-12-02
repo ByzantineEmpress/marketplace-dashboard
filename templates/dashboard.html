@@ -24,6 +24,20 @@
         </div>
     </header>
 
+    <!-- Live Sync Progress Card (shown while Sync All is running) -->
+    <div id="sync-progress-card" class="sync-progress-card" hidden>
+        <div class="sync-progress-card__top">
+            <div class="sync-progress-card__left">
+                <svg class="sync-spin" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                <span id="sync-progress-stage" class="sync-progress-card__stage">Connecting to marketplaces…</span>
+            </div>
+            <span id="sync-progress-elapsed" class="sync-progress-card__elapsed">0:00</span>
+        </div>
+        <div class="sync-progress-track">
+            <div id="sync-progress-fill" class="sync-progress-fill" style="width: 8%;"></div>
+        </div>
+    </div>
+
     <!-- Connector / Sync Warning Banner (shown dynamically if Finances API needs reconnect, etc.) -->
     <div id="sync-warning-banner" class="sync-warning-banner" hidden>
         <svg class="sync-warning-banner__icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>

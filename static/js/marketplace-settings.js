@@ -285,8 +285,30 @@
 
         syncBtn.addEventListener("click", function () {
             syncBtn.disabled = true;
-            note.className = "sync-note";
-            note.textContent = "Syncing\u2026";
+            const startedAt = Date.now();
+            note.className = "sync-note sync-mini-progress";
+            note.innerHTML =
+                '<div class="sync-mini-progress__head">' +
+                    '<span class="sync-mini-stage">Syncing ' + platform.toUpperCase() + ' listings &amp; sales…</span>' +
+                    '<span class="sync-progress-card__elapsed sync-mini-elapsed">0:00</span>' +
+                '</div>' +
+                '<div class="sync-progress-track"><div class="sync-progress-fill sync-mini-fill" style="width:10%;"></div></div>';
+
+            const miniTimer = setInterval(function () {
+                const sec = Math.floor((Date.now() - startedAt) / 1000);
+                const m = Math.floor(sec / 60);
+                const s = sec % 60;
+                const el = note.querySelector(".sync-mini-elapsed");
+                const fill = note.querySelector(".sync-mini-fill");
+                const stage = note.querySelector(".sync-mini-stage");
+                if (el) el.textContent = m + ":" + (s < 10 ? "0" : "") + s;
+                if (fill) fill.style.width = Math.min(93, Math.round(10 + 83 * (1 - Math.exp(-sec / 50)))) + "%";
+                if (stage) {
+                    if (sec >= 75) stage.textContent = "Checking shipping labels, fees & payouts…";
+                    else if (sec >= 25) stage.textContent = "Enriching listings, photos & sales…";
+                }
+            }, 1000);
+
             fetch("/api/accounts/sync", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -298,6 +320,7 @@
                     });
                 })
                 .then(function (pair) {
+                    clearInterval(miniTimer);
                     const res = pair[0], data = pair[1] || {};
                     const r = data.result || {};
                     const errs = [];
@@ -343,6 +366,7 @@
                     }
                 })
                 .catch(function (err) {
+                    clearInterval(miniTimer);
                     note.className = "sync-note sync-note--error";
                     note.textContent = "Sync failed: " + err.message;
                 })

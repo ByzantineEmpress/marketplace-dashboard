@@ -2224,10 +2224,75 @@ document.addEventListener("DOMContentLoaded", () => {
     // for tens of seconds, and a button that looks idle while the request is in
     // flight invites a second click that starts a second sync.
     const syncAllBtn = document.getElementById("sync-all-btn");
+    const syncProgressCard = document.getElementById("sync-progress-card");
+    const syncProgressStage = document.getElementById("sync-progress-stage");
+    const syncProgressElapsed = document.getElementById("sync-progress-elapsed");
+    const syncProgressFill = document.getElementById("sync-progress-fill");
     if (syncAllBtn) {
         const labelEl = syncAllBtn.querySelector("span") || syncAllBtn;
+        const iconEl = syncAllBtn.querySelector("svg");
         const idleLabel = labelEl.textContent;
         let restoreTimer = null;
+        let progressInterval = null;
+        let hideProgressTimer = null;
+
+        const formatElapsed = (sec) => {
+            const m = Math.floor(sec / 60);
+            const s = sec % 60;
+            return `${m}:${s < 10 ? "0" : ""}${s}`;
+        };
+
+        const startProgress = () => {
+            if (!syncProgressCard) return;
+            if (hideProgressTimer) clearTimeout(hideProgressTimer);
+            const startedAt = Date.now();
+            const stages = [
+                [0,  "Connecting to marketplaces…"],
+                [4,  "Pulling active listings & prices…"],
+                [18, "Enriching photos, views & watchers…"],
+                [50, "Syncing orders, discounts & marketplace fees…"],
+                [85, "Checking shipping labels & carrier adjustments…"],
+                [120, "Almost done — finalizing inventory & stats…"],
+            ];
+            syncProgressCard.classList.remove("is-done");
+            syncProgressCard.removeAttribute("hidden");
+            if (syncProgressStage) syncProgressStage.textContent = stages[0][1];
+            if (syncProgressElapsed) syncProgressElapsed.textContent = "0:00";
+            if (syncProgressFill) syncProgressFill.style.width = "8%";
+
+            progressInterval = setInterval(() => {
+                const sec = Math.floor((Date.now() - startedAt) / 1000);
+                if (syncProgressElapsed) syncProgressElapsed.textContent = formatElapsed(sec);
+                // Smooth asymptotic curve approaching 93% while waiting
+                const pct = Math.min(93, Math.round(8 + 85 * (1 - Math.exp(-sec / 55))));
+                if (syncProgressFill) syncProgressFill.style.width = `${pct}%`;
+                if (syncProgressStage) {
+                    let msg = stages[0][1];
+                    for (let i = 0; i < stages.length; i++) {
+                        if (sec >= stages[i][0]) msg = stages[i][1];
+                    }
+                    syncProgressStage.textContent = msg;
+                }
+            }, 1000);
+        };
+
+        const finishProgress = (summaryText, ok) => {
+            if (progressInterval) {
+                clearInterval(progressInterval);
+                progressInterval = null;
+            }
+            if (!syncProgressCard) return;
+            if (!ok) {
+                syncProgressCard.setAttribute("hidden", "");
+                return;
+            }
+            syncProgressCard.classList.add("is-done");
+            if (syncProgressFill) syncProgressFill.style.width = "100%";
+            if (syncProgressStage) syncProgressStage.textContent = summaryText;
+            hideProgressTimer = setTimeout(() => {
+                syncProgressCard.setAttribute("hidden", "");
+            }, 6000);
+        };
 
         const setLabel = (text, ms) => {
             labelEl.textContent = text;
@@ -2246,7 +2311,9 @@ document.addEventListener("DOMContentLoaded", () => {
                 return; // One run at a time.
             }
             syncAllBtn.disabled = true;
+            if (iconEl) iconEl.classList.add("sync-spin");
             setLabel("Syncing…");
+            startProgress();
 
             try {
                 const res = await fetch("/api/accounts/sync-all", { method: "POST" });
@@ -2254,6 +2321,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
                 if (!res.ok) {
                     setLabel("Sync failed", 6000);
+                    finishProgress("", false);
                     if (syncWarningBanner && syncWarningText) {
                         syncWarningBanner.classList.add("sync-warning-banner--error");
                         syncWarningText.innerHTML =
@@ -2264,8 +2332,12 @@ document.addEventListener("DOMContentLoaded", () => {
                     console.warn("Sync all failed:", data.error || res.status);
                 } else {
                     const results = data.results || {};
+                    const fetched = Object.values(results).reduce(
+                        (sum, r) => sum + (r.listings_fetched || 0), 0);
                     const added = Object.values(results).reduce(
                         (sum, r) => sum + (r.listings_added || 0), 0);
+                    const salesChecked = Object.values(results).reduce(
+                        (sum, r) => sum + ((r.sales || {}).fetched || 0), 0);
                     const sales = Object.values(results).reduce(
                         (sum, r) => sum + ((r.sales || {}).created || 0), 0);
                     const failed = (data.failed || []).length;
@@ -2308,12 +2380,17 @@ document.addEventListener("DOMContentLoaded", () => {
 
                     if (failed || errorLines.length) {
                         setLabel(`${failed || errorLines.length} sync error`, 8000);
+                        finishProgress("", false);
                         console.warn("Sync all partial:", data.results);
                     } else {
                         const parts = [];
                         if (added) parts.push(`${added} new`);
                         if (sales) parts.push(`${sales} sold`);
                         setLabel(parts.length ? `Synced: ${parts.join(", ")}` : "Up to date", 5000);
+                        finishProgress(
+                            `Sync complete — ${fetched} active listings & ${salesChecked} sales checked.`,
+                            true
+                        );
                     }
                 }
 
@@ -2322,6 +2399,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 loadStats();
             } catch (e) {
                 setLabel("Sync failed", 6000);
+                finishProgress("", false);
                 if (syncWarningBanner && syncWarningText) {
                     syncWarningBanner.classList.add("sync-warning-banner--error");
                     syncWarningText.innerHTML =
@@ -2332,6 +2410,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 console.warn("Sync all errored:", e);
             } finally {
                 syncAllBtn.disabled = false;
+                if (iconEl) iconEl.classList.remove("sync-spin");
             }
         });
     }
