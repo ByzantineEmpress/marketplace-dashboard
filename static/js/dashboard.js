@@ -742,7 +742,7 @@ document.addEventListener("DOMContentLoaded", () => {
             ${listing.description ? `
                 <div style="margin-bottom: 14px;">
                     <span class="modal-detail-label" style="display:block;margin-bottom:6px;">Description</span>
-                    <div class="modal-description">${escapeHtml(listing.description)}</div>
+                    <div class="modal-description">${escapeHtml(String(listing.description).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim())}</div>
                 </div>
             ` : ''}
 
@@ -2401,6 +2401,7 @@ function renderSaleEconomics(listing) {
     const color = profit >= 0 ? "var(--success)" : "var(--danger)";
     const discPct = origCents > 0 && discountCents > 0
         ? Math.round((discountCents / origCents) * 100) : 0;
+    const postagePending = !postage && (listing.platform === "ebay" || charged > 0) && listing.is_sold;
 
     return `
         <div class="econ-card detail-sale-economics">
@@ -2455,7 +2456,12 @@ function renderSaleEconomics(listing) {
                         <span>− Postage / Label Paid</span>
                         <strong>−${money(postage)}</strong>
                     </div>
-                ` : ''}
+                ` : (postagePending ? `
+                    <div class="econ-row econ-row--disc">
+                        <span>− Postage / Label Paid</span>
+                        <strong>Pending from eBay · postpaid</strong>
+                    </div>
+                ` : '')}
                 ${cogs > 0 ? `
                     <div class="econ-row econ-row--neg">
                         <span>− Cost of Goods &amp; Parts</span>
