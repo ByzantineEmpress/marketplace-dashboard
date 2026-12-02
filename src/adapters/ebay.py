@@ -1751,25 +1751,48 @@ class eBayAdapter(MarketplaceAdapter):
                 },
                 timeout=30,
             )
-            if create.status_code not in (200, 201, 202):
+            task_id = ""
+            status = ""
+            if create.status_code in (200, 201, 202):
+                location = create.headers.get("location", "")
+                match = re.search(r"task/([^?]+)", location)
+                if not match:
+                    self.last_error = "eBay report task returned no task id"
+                    return []
+                task_id = match.group(1)
+            elif create.status_code == 409:
+                # eBay returns 409 Conflict when an LMS_ACTIVE_INVENTORY_REPORT
+                # task is already in progress or was recently generated. Reuse
+                # the most recent task instead of failing the sync.
+                existing = httpx.get(
+                    f"{base}/inventory_task",
+                    headers=headers,
+                    params={"feed_type": "LMS_ACTIVE_INVENTORY_REPORT", "limit": 5},
+                    timeout=30,
+                )
+                tasks = ((existing.json() or {}).get("tasks") or []) if existing.status_code == 200 else []
+                usable = [
+                    t for t in tasks
+                    if isinstance(t, dict) and t.get("taskId")
+                    and (t.get("status") or "").upper() in ("COMPLETED", "IN_PROCESS", "QUEUED", "CREATED")
+                ]
+                if not usable:
+                    self.last_error = "eBay report task HTTP 409 (no reusable report task found)"
+                    return []
+                task_id = usable[0]["taskId"]
+                status = (usable[0].get("status") or "").upper()
+            else:
                 self.last_error = f"eBay report task HTTP {create.status_code}"
                 return []
 
-            location = create.headers.get("location", "")
-            match = re.search(r"task/([^?]+)", location)
-            if not match:
-                self.last_error = "eBay report task returned no task id"
-                return []
-            task_id = match.group(1)
-
-            status = ""
-            for _ in range(15):
-                time.sleep(2)
-                check = httpx.get(f"{base}/inventory_task/{task_id}",
-                                  headers=headers, timeout=30)
-                status = (check.json() or {}).get("status", "") if check.status_code == 200 else ""
-                if status == "COMPLETED":
-                    break
+            if status != "COMPLETED":
+                for _ in range(15):
+                    time.sleep(2)
+                    check = httpx.get(f"{base}/inventory_task/{task_id}",
+                                      headers=headers, timeout=30)
+                    status = (check.json() or {}).get("status", "") if check.status_code == 200 else ""
+                    if status == "COMPLETED":
+                        break
             if status != "COMPLETED":
                 self.last_error = (
                     f"eBay report task did not complete (status={status or 'unknown'})")
