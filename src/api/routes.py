@@ -3289,6 +3289,53 @@ async def sync_all_accounts(db: Session = Depends(get_db),
             "failed": failed, "results": summary["results"]}
 
 
+@api_router.post("/accounts/sync-all/start")
+async def start_sync_all_accounts(user: dict = Depends(check_auth)):
+    """Start a background sync for all connected marketplaces (avoids 524 timeouts)."""
+    from src.marketplace_sync import start_sync_job
+
+    started = start_sync_job(user["id"])
+    if not started.get("ok"):
+        return JSONResponse(status_code=400, content=started)
+    return started
+
+
+@api_router.post("/accounts/sync/start")
+async def start_sync_account(body: dict, user: dict = Depends(check_auth)):
+    """Start a background sync for a single marketplace (avoids 524 timeouts)."""
+    from src.adapters import get_adapter
+    from src.marketplace_sync import start_sync_job
+
+    platform = (body.get("platform") or "").strip().lower()
+    try:
+        get_adapter(platform)
+    except KeyError:
+        return JSONResponse(status_code=400, content={"ok": False, "error": f"Platform '{platform}' not supported yet"})
+    started = start_sync_job(user["id"], platform=platform)
+    if not started.get("ok"):
+        return JSONResponse(status_code=400, content=started)
+    return started
+
+
+@api_router.get("/accounts/sync-jobs/{job_id}")
+async def poll_sync_job(job_id: str, user: dict = Depends(check_auth)):
+    """Poll status and real-time progress of a background sync job."""
+    from src.marketplace_sync import get_sync_job
+
+    job = get_sync_job(job_id, user["id"])
+    if not job:
+        return JSONResponse(status_code=404, content={"ok": False, "error": "Sync job not found"})
+    return {
+        "ok": True,
+        "job_id": job["job_id"],
+        "status": job["status"],
+        "stage": job.get("stage") or "",
+        "percent": job.get("percent", 0),
+        "result": job.get("result"),
+        "error": job.get("error"),
+    }
+
+
 @api_router.post("/accounts/sync")
 async def sync_account(body: dict, db: Session = Depends(get_db), user: dict = Depends(check_auth)):
     """Manually trigger a sync for the caller's own marketplace connection.

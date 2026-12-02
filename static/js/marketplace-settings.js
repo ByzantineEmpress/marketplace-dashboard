@@ -294,6 +294,8 @@
                 '</div>' +
                 '<div class="sync-progress-track"><div class="sync-progress-fill sync-mini-fill" style="width:10%;"></div></div>';
 
+            let miniStage = "Syncing " + platform.toUpperCase() + " listings & sales…";
+            let miniPct = 10;
             const miniTimer = setInterval(function () {
                 const sec = Math.floor((Date.now() - startedAt) / 1000);
                 const m = Math.floor(sec / 60);
@@ -302,26 +304,51 @@
                 const fill = note.querySelector(".sync-mini-fill");
                 const stage = note.querySelector(".sync-mini-stage");
                 if (el) el.textContent = m + ":" + (s < 10 ? "0" : "") + s;
-                if (fill) fill.style.width = Math.min(93, Math.round(10 + 83 * (1 - Math.exp(-sec / 50)))) + "%";
-                if (stage) {
-                    if (sec >= 75) stage.textContent = "Checking shipping labels, fees & payouts…";
-                    else if (sec >= 25) stage.textContent = "Enriching listings, photos & sales…";
-                }
+                const creep = Math.min(94, Math.round(miniPct + (94 - miniPct) * (1 - Math.exp(-sec / 65))));
+                if (fill) fill.style.width = Math.max(miniPct, creep) + "%";
+                if (stage && miniStage) stage.textContent = miniStage;
             }, 1000);
 
-            fetch("/api/accounts/sync", {
+            function pollSingle(jobId) {
+                return new Promise(function (resolve, reject) {
+                    function step() {
+                        setTimeout(function () {
+                            fetch("/api/accounts/sync-jobs/" + encodeURIComponent(jobId))
+                                .then(function (r) {
+                                    return r.json().catch(function () { return {}; }).then(function (d) { return [r, d]; });
+                                })
+                                .then(function (pair) {
+                                    const r = pair[0], d = pair[1] || {};
+                                    if (!r.ok) return reject(new Error(d.error || "HTTP " + r.status));
+                                    if (d.stage) miniStage = d.stage;
+                                    if (typeof d.percent === "number") miniPct = Math.max(miniPct, d.percent);
+                                    if (d.status === "done") return resolve(d.result || {});
+                                    if (d.status === "error") return reject(new Error(d.error || "Background sync failed"));
+                                    step();
+                                })
+                                .catch(reject);
+                        }, 2000);
+                    }
+                    step();
+                });
+            }
+
+            fetch("/api/accounts/sync/start", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ platform: platform }),
             })
                 .then(function (res) {
                     return res.json().catch(function () { return {}; }).then(function (d) {
-                        return [res, d];
+                        if (!res.ok || !d.job_id) {
+                            throw new Error(d.error || "HTTP " + res.status);
+                        }
+                        return pollSingle(d.job_id);
                     });
                 })
-                .then(function (pair) {
+                .then(function (data) {
                     clearInterval(miniTimer);
-                    const res = pair[0], data = pair[1] || {};
+                    data = data || {};
                     const r = data.result || {};
                     const errs = [];
                     if (data.error) errs.push(data.error);
@@ -334,14 +361,14 @@
                         if (errs.indexOf(sErr) === -1) errs.push(sErr);
                     }
 
-                    if (!res.ok || !data.ok || errs.length) {
+                    if (!data.ok || errs.length) {
                         const needsConnect = errs.some(function (e) {
                             return /access token|401|403|unauthori/i.test(e);
                         });
                         note.className = "sync-note sync-note--error";
                         note.textContent = needsConnect
                             ? "Sync failed: " + (errs.join("; ") || "Authorisation expired") + " — press Connect to re-authorise."
-                            : "Sync failed: " + (errs.join("; ") || "HTTP " + res.status);
+                            : "Sync failed: " + (errs.join("; ") || "Unknown error");
                         return;
                     }
 

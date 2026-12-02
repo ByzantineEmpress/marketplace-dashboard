@@ -163,3 +163,168 @@ def sync_every_account() -> List[Dict[str, Any]]:
         finally:
             db.close()
     return summary
+
+
+# ---------------------------------------------------------------------------
+# Background sync jobs (avoids Cloudflare's 100-second HTTP 524 timeout when
+# syncing large eBay inventories, and feeds real-time stage updates to the UI).
+# ---------------------------------------------------------------------------
+import secrets
+import threading
+import time
+
+_SYNC_JOBS: Dict[str, Dict[str, Any]] = {}
+_SYNC_JOBS_LOCK = threading.Lock()
+_SYNC_JOB_TTL_SECS = 1800  # 30 minutes
+
+
+def _prune_sync_jobs() -> None:
+    now = time.time()
+    stale = [
+        jid for jid, job in _SYNC_JOBS.items()
+        if job.get("status") != "running" and (now - job.get("updated_at", now)) > _SYNC_JOB_TTL_SECS
+    ]
+    for jid in stale:
+        _SYNC_JOBS.pop(jid, None)
+
+
+def _update_job(job_id: str, **fields: Any) -> None:
+    with _SYNC_JOBS_LOCK:
+        job = _SYNC_JOBS.get(job_id)
+        if job is not None:
+            job.update(fields)
+            job["updated_at"] = time.time()
+
+
+def get_sync_job(job_id: str, user_id: int) -> Dict[str, Any] | None:
+    """Return a snapshot of a background sync job owned by ``user_id``."""
+    with _SYNC_JOBS_LOCK:
+        job = _SYNC_JOBS.get(job_id)
+        if not job or job.get("user_id") != user_id:
+            return None
+        return dict(job)
+
+
+def start_sync_job(user_id: int, platform: str | None = None) -> Dict[str, Any]:
+    """Kick off a background sync for one platform or all connected platforms.
+
+    Returns immediately with ``{"ok": True, "job_id": ...}`` so HTTP requests
+    behind Cloudflare never hit the 100s 524 timeout.
+    """
+    from src.adapters import get_adapter
+
+    db = SessionLocal()
+    try:
+        if platform:
+            target_platforms = [platform.strip().lower()]
+        else:
+            target_platforms = connected_platforms(db, user_id)
+    finally:
+        db.close()
+
+    if not target_platforms:
+        return {
+            "ok": False,
+            "error": "No marketplaces connected yet. Connect one on the My Accounts page first.",
+        }
+
+    job_id = secrets.token_urlsafe(12)
+    now = time.time()
+    with _SYNC_JOBS_LOCK:
+        _prune_sync_jobs()
+        _SYNC_JOBS[job_id] = {
+            "job_id": job_id,
+            "user_id": user_id,
+            "mode": "single" if platform else "all",
+            "platforms": target_platforms,
+            "status": "running",
+            "stage": f"Starting sync for {', '.join(p.upper() for p in target_platforms)}…",
+            "percent": 5,
+            "started_at": now,
+            "updated_at": now,
+            "result": None,
+            "error": None,
+        }
+
+    def _runner():
+        results: Dict[str, Any] = {}
+        total = max(1, len(target_platforms))
+        try:
+            for idx, plat in enumerate(target_platforms):
+                base_pct = int((idx / total) * 90) + 5
+                mid_pct = int(((idx + 0.6) / total) * 90) + 5
+                label = plat.upper()
+                _update_job(job_id, stage=f"Syncing {label} active listings & prices…", percent=base_pct)
+                worker_db = SessionLocal()
+                try:
+                    adapter = get_adapter(plat)
+                    creds = user_credentials(worker_db, user_id, plat)
+                    res = adapter.sync_all(worker_db, user_id=user_id, credentials=creds)
+                    _update_job(
+                        job_id,
+                        stage=f"Syncing {label} orders, discounts, fees & shipping labels…",
+                        percent=mid_pct,
+                    )
+                    try:
+                        res["sales"] = adapter.sync_sales(
+                            worker_db, user_id=user_id, credentials=creds
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        res["sales"] = {
+                            "supported": True, "success": False,
+                            "fetched": 0, "recorded": 0, "created": 0,
+                            "error": str(exc),
+                        }
+                    if res.get("errors"):
+                        res["success"] = False
+                    results[plat] = res
+                except Exception as exc:  # noqa: BLE001
+                    results[plat] = {
+                        "success": False, "error": str(exc),
+                        "listings_fetched": 0, "listings_added": 0,
+                    }
+                finally:
+                    worker_db.close()
+
+            if platform:
+                single_res = results.get(target_platforms[0]) or {}
+                err_list = list(single_res.get("errors") or [])
+                if single_res.get("error"):
+                    err_list.append(str(single_res["error"]))
+                sales = single_res.get("sales") or {}
+                if sales.get("supported") and not sales.get("success") and sales.get("error"):
+                    err_list.append(f"Sales sync: {sales['error']}")
+                payload = {
+                    "ok": len(err_list) == 0,
+                    "platform": target_platforms[0],
+                    "result": single_res,
+                }
+                if err_list:
+                    payload["error"] = "; ".join(err_list)
+            else:
+                failed = [p for p, r in results.items() if not r.get("success", True)]
+                payload = {
+                    "ok": not failed,
+                    "synced": target_platforms,
+                    "failed": failed,
+                    "results": results,
+                }
+
+            _update_job(
+                job_id,
+                status="done",
+                stage="Sync complete",
+                percent=100,
+                result=payload,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _update_job(
+                job_id,
+                status="error",
+                stage="Sync failed",
+                percent=100,
+                error=str(exc),
+            )
+
+    threading.Thread(target=_runner, daemon=True, name=f"sync-{job_id[:6]}").start()
+    return {"ok": True, "job_id": job_id, "platforms": target_platforms}

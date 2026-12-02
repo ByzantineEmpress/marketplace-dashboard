@@ -2242,38 +2242,48 @@ document.addEventListener("DOMContentLoaded", () => {
             return `${m}:${s < 10 ? "0" : ""}${s}`;
         };
 
+        let serverStage = "";
+        let serverPercent = 8;
+
         const startProgress = () => {
             if (!syncProgressCard) return;
             if (hideProgressTimer) clearTimeout(hideProgressTimer);
             const startedAt = Date.now();
-            const stages = [
-                [0,  "Connecting to marketplaces…"],
-                [4,  "Pulling active listings & prices…"],
-                [18, "Enriching photos, views & watchers…"],
-                [50, "Syncing orders, discounts & marketplace fees…"],
-                [85, "Checking shipping labels & carrier adjustments…"],
-                [120, "Almost done — finalizing inventory & stats…"],
-            ];
+            serverStage = "Starting marketplace sync…";
+            serverPercent = 8;
             syncProgressCard.classList.remove("is-done");
             syncProgressCard.removeAttribute("hidden");
-            if (syncProgressStage) syncProgressStage.textContent = stages[0][1];
+            if (syncProgressStage) syncProgressStage.textContent = serverStage;
             if (syncProgressElapsed) syncProgressElapsed.textContent = "0:00";
             if (syncProgressFill) syncProgressFill.style.width = "8%";
 
             progressInterval = setInterval(() => {
                 const sec = Math.floor((Date.now() - startedAt) / 1000);
                 if (syncProgressElapsed) syncProgressElapsed.textContent = formatElapsed(sec);
-                // Smooth asymptotic curve approaching 93% while waiting
-                const pct = Math.min(93, Math.round(8 + 85 * (1 - Math.exp(-sec / 55))));
-                if (syncProgressFill) syncProgressFill.style.width = `${pct}%`;
-                if (syncProgressStage) {
-                    let msg = stages[0][1];
-                    for (let i = 0; i < stages.length; i++) {
-                        if (sec >= stages[i][0]) msg = stages[i][1];
-                    }
-                    syncProgressStage.textContent = msg;
-                }
+                const creep = Math.min(94, Math.round(serverPercent + (94 - serverPercent) * (1 - Math.exp(-sec / 70))));
+                if (syncProgressFill) syncProgressFill.style.width = `${Math.max(serverPercent, creep)}%`;
+                if (syncProgressStage && serverStage) syncProgressStage.textContent = serverStage;
             }, 1000);
+        };
+
+        const pollSyncJob = async (jobId) => {
+            while (true) {
+                await new Promise((r) => setTimeout(r, 2000));
+                const pollRes = await fetch(`/api/accounts/sync-jobs/${encodeURIComponent(jobId)}`);
+                const pollData = await pollRes.json().catch(() => ({}));
+                if (!pollRes.ok) {
+                    throw new Error(pollData.error || `HTTP ${pollRes.status}`);
+                }
+                if (pollData.stage) serverStage = pollData.stage;
+                if (typeof pollData.percent === "number") serverPercent = Math.max(serverPercent, pollData.percent);
+                if (syncProgressStage && serverStage) syncProgressStage.textContent = serverStage;
+                if (pollData.status === "done") {
+                    return pollData.result || {};
+                }
+                if (pollData.status === "error") {
+                    throw new Error(pollData.error || "Background sync failed");
+                }
+            }
         };
 
         const finishProgress = (summaryText, ok) => {
@@ -2316,21 +2326,22 @@ document.addEventListener("DOMContentLoaded", () => {
             startProgress();
 
             try {
-                const res = await fetch("/api/accounts/sync-all", { method: "POST" });
-                const data = await res.json().catch(() => ({}));
+                const startRes = await fetch("/api/accounts/sync-all/start", { method: "POST" });
+                const startData = await startRes.json().catch(() => ({}));
 
-                if (!res.ok) {
+                if (!startRes.ok || !startData.job_id) {
                     setLabel("Sync failed", 6000);
                     finishProgress("", false);
                     if (syncWarningBanner && syncWarningText) {
                         syncWarningBanner.classList.add("sync-warning-banner--error");
                         syncWarningText.innerHTML =
-                            `<strong>Sync failed:</strong> ${escapeHtml(data.error || `HTTP ${res.status}`)} ` +
+                            `<strong>Sync failed:</strong> ${escapeHtml(startData.error || `HTTP ${startRes.status}`)} ` +
                             `<a href="/marketplace-settings">Check My Accounts &rarr;</a>`;
                         syncWarningBanner.removeAttribute("hidden");
                     }
-                    console.warn("Sync all failed:", data.error || res.status);
+                    console.warn("Sync all start failed:", startData.error || startRes.status);
                 } else {
+                    const data = await pollSyncJob(startData.job_id);
                     const results = data.results || {};
                     const fetched = Object.values(results).reduce(
                         (sum, r) => sum + (r.listings_fetched || 0), 0);
