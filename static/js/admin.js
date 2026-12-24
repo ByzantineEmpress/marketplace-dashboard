@@ -333,7 +333,9 @@ async function saveSmtpSettings() {
 
 async function saveMailSettings() {
     const status = document.getElementById("mail-settings-status");
-    const setStatus = (html) => { if (status) status.innerHTML = html; };
+    const setStatus = (text, isError = false) => {
+        setFlashNode(status, "span", `flash ${isError ? "flash--error" : "flash--success"} flash--inline`, text);
+    };
     const body = {
         MAIL_BACKEND: (document.getElementById("mail-backend")?.value || "").trim(),
         MAIL_PROVIDER: (document.getElementById("mail-provider")?.value || "").trim(),
@@ -349,12 +351,12 @@ async function saveMailSettings() {
         });
         const data = await resp.json();
         if (data.ok) {
-            setStatus('<span class="flash flash--success flash--inline">✓ Outbound email settings saved. Use “Send test email” to confirm delivery.</span>');
+            setStatus("✓ Outbound email settings saved. Use “Send test email” to confirm delivery.");
         } else {
-            setStatus(`<span class="flash flash--error flash--inline">✗ Save failed: ${escapeHtml(data.error || ("HTTP " + resp.status))}</span>`);
+            setStatus(`✗ Save failed: ${data.error || ("HTTP " + resp.status)}`, true);
         }
     } catch (e) {
-        setStatus(`<span class="flash flash--error flash--inline">✗ Save error: ${escapeHtml(e.message)}</span>`);
+        setStatus(`✗ Save error: ${e.message}`, true);
     }
 }
 
@@ -464,9 +466,7 @@ function escapeAttr(str) {
 
 function showTeamsStatus(message, isError = false) {
     const el = document.getElementById("teams-status");
-    if (el) {
-        el.innerHTML = `<span class="flash ${isError ? "flash--error" : "flash--success"} flash--inline">${message}</span>`;
-    }
+    setFlashNode(el, "span", `flash ${isError ? "flash--error" : "flash--success"} flash--inline`, message);
 }
 
 async function loadTeams() {
@@ -676,13 +676,13 @@ async function createTeam() {
         const data = await resp.json();
         if (data.ok) {
             document.getElementById("new-team-name").value = "";
-            showTeamsStatus(`✓ Team "${escapeHtml(name)}" created.`);
+            showTeamsStatus(`✓ Team "${name}" created.`);
             loadTeams();
         } else {
-            showTeamsStatus(`✗ ${escapeHtml(data.error || "Could not create team")}`, true);
+            showTeamsStatus(`✗ ${data.error || "Could not create team"}`, true);
         }
     } catch (e) {
-        showTeamsStatus(`✗ ${escapeHtml(e.message)}`, true);
+        showTeamsStatus(`✗ ${e.message}`, true);
     }
 }
 
@@ -699,13 +699,13 @@ async function addTeamMember(teamId) {
         const data = await resp.json();
         if (data.ok) {
             input.value = "";
-            showTeamsStatus(`✓ ${escapeHtml(email)} added.`);
+            showTeamsStatus(`✓ ${email} added.`);
             loadTeams();
         } else {
-            showTeamsStatus(`✗ ${escapeHtml(data.error || "Could not add member")}`, true);
+            showTeamsStatus(`✗ ${data.error || "Could not add member"}`, true);
         }
     } catch (e) {
-        showTeamsStatus(`✗ ${escapeHtml(e.message)}`, true);
+        showTeamsStatus(`✗ ${e.message}`, true);
     }
 }
 
@@ -714,13 +714,13 @@ async function removeTeamMember(teamId, userId, name) {
         const resp = await fetch(`/api/teams/${teamId}/members/${userId}`, { method: "DELETE" });
         const data = await resp.json();
         if (data.ok) {
-            showTeamsStatus(`✓ ${escapeHtml(name)} removed.`);
+            showTeamsStatus(`✓ ${name} removed.`);
             loadTeams();
         } else {
-            showTeamsStatus(`✗ ${escapeHtml(data.error || "Could not remove member")}`, true);
+            showTeamsStatus(`✗ ${data.error || "Could not remove member"}`, true);
         }
     } catch (e) {
-        showTeamsStatus(`✗ ${escapeHtml(e.message)}`, true);
+        showTeamsStatus(`✗ ${e.message}`, true);
     }
 }
 
