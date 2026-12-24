@@ -540,23 +540,66 @@
 
     // One row per search, by ISBN and by title. Sellers list under both, so a
     // single link would hide whichever half they did not use.
+    var ALLOWED_EBAY_SEARCH_HOSTS = new Set([
+        "www.ebay.ca",
+        "www.ebay.co.uk",
+        "www.ebay.com.au",
+        "www.ebay.de",
+        "www.ebay.com",
+    ]);
+
+    function safeEbaySearchUrl(rawUrl) {
+        if (typeof rawUrl !== "string") return null;
+        try {
+            var parsed = new URL(rawUrl.trim());
+            if (parsed.protocol !== "https:") return null;
+            if (parsed.username || parsed.password || parsed.port) return null;
+            if (!ALLOWED_EBAY_SEARCH_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+            return parsed.href;
+        } catch (_e) {
+            return null;
+        }
+    }
+
     function renderSearches(links) {
         var box = $("bp-searches");
         if (!box) return;
 
+        box.textContent = "";
         var searches = links.searches || [];
-        if (!searches.length) { box.innerHTML = ""; return; }
+        if (!searches.length) return;
 
-        box.innerHTML = searches.map(function (s) {
-            var tag = s.kind === "isbn" ? "by ISBN" : "by title";
-            return '<div class="bp-search">' +
-                '<span class="bp-search-label">' + tag + ': <em>' +
-                escapeHtml(s.label || s.query) + '</em></span>' +
-                '<span class="bp-search-links">' +
-                '<a href="' + s.active + '" target="_blank" rel="noopener">asking prices →</a>' +
-                '<a href="' + s.sold + '" target="_blank" rel="noopener">SOLD prices →</a>' +
-                '</span></div>';
-        }).join("");
+        searches.forEach(function (s) {
+            var row = document.createElement("div");
+            row.className = "bp-search";
+
+            var label = document.createElement("span");
+            label.className = "bp-search-label";
+            label.appendChild(document.createTextNode((s.kind === "isbn" ? "by ISBN" : "by title") + ": "));
+            var em = document.createElement("em");
+            em.textContent = s.label || s.query || "";
+            label.appendChild(em);
+
+            var linksSpan = document.createElement("span");
+            linksSpan.className = "bp-search-links";
+            [
+                [s.active, "asking prices →"],
+                [s.sold, "SOLD prices →"],
+            ].forEach(function (pair) {
+                var safeHref = safeEbaySearchUrl(pair[0]);
+                if (!safeHref) return;
+                var a = document.createElement("a");
+                a.setAttribute("href", safeHref);
+                a.setAttribute("target", "_blank");
+                a.setAttribute("rel", "noopener");
+                a.textContent = pair[1];
+                linksSpan.appendChild(a);
+            });
+
+            row.appendChild(label);
+            row.appendChild(linksSpan);
+            box.appendChild(row);
+        });
     }
 
     // The chosen binding carries its own package. Honour the toggle, and never

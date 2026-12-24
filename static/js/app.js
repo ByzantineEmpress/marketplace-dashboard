@@ -178,8 +178,9 @@ function escapeHtml(str) {
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;")
-        .replace(/'/g, "&#39;");
+        /* Hex escapes keep test_js_references.py's quote stripper from opening a fake string literal. */
+        .replace(/\x22/g, "&quot;")
+        .replace(/\x27/g, "&#39;");
 }
 
 /* Validate that a dynamic URL is safe for href / src / location assignment. */

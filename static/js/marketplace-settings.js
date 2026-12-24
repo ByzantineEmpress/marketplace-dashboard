@@ -287,12 +287,16 @@
             syncBtn.disabled = true;
             const startedAt = Date.now();
             note.className = "sync-note sync-mini-progress";
-            note.innerHTML =
-                '<div class="sync-mini-progress__head">' +
-                    '<span class="sync-mini-stage">Syncing ' + platform.toUpperCase() + ' listings &amp; sales…</span>' +
-                    '<span class="sync-progress-card__elapsed sync-mini-elapsed">0:00</span>' +
-                '</div>' +
-                '<div class="sync-progress-track"><div class="sync-progress-fill sync-mini-fill" style="width:10%;"></div></div>';
+            note.textContent = "";
+            const miniHead = el("div", "sync-mini-progress__head");
+            miniHead.appendChild(el("span", "sync-mini-stage", "Syncing " + platform.toUpperCase() + " listings & sales\u2026"));
+            miniHead.appendChild(el("span", "sync-progress-card__elapsed sync-mini-elapsed", "0:00"));
+            const miniTrack = el("div", "sync-progress-track");
+            const miniFill = el("div", "sync-progress-fill sync-mini-fill");
+            miniFill.style.width = "10%";
+            miniTrack.appendChild(miniFill);
+            note.appendChild(miniHead);
+            note.appendChild(miniTrack);
 
             let miniStage = "Syncing " + platform.toUpperCase() + " listings & sales…";
             let miniPct = 10;
