@@ -540,23 +540,66 @@
 
     // One row per search, by ISBN and by title. Sellers list under both, so a
     // single link would hide whichever half they did not use.
+    var ALLOWED_EBAY_SEARCH_HOSTS = new Set([
+        "www.ebay.ca",
+        "www.ebay.co.uk",
+        "www.ebay.com.au",
+        "www.ebay.de",
+        "www.ebay.com",
+    ]);
+
+    function safeEbaySearchUrl(rawUrl) {
+        if (typeof rawUrl !== "string") return null;
+        try {
+            var parsed = new URL(rawUrl.trim());
+            if (parsed.protocol !== "https:") return null;
+            if (parsed.username || parsed.password || parsed.port) return null;
+            if (!ALLOWED_EBAY_SEARCH_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+            return parsed.href;
+        } catch (_e) {
+            return null;
+        }
+    }
+
     function renderSearches(links) {
         var box = $("bp-searches");
         if (!box) return;
 
+        box.textContent = "";
         var searches = links.searches || [];
-        if (!searches.length) { box.innerHTML = ""; return; }
+        if (!searches.length) return;
 
-        box.innerHTML = searches.map(function (s) {
-            var tag = s.kind === "isbn" ? "by ISBN" : "by title";
-            return '<div class="bp-search">' +
-                '<span class="bp-search-label">' + tag + ': <em>' +
-                escapeHtml(s.label || s.query) + '</em></span>' +
-                '<span class="bp-search-links">' +
-                '<a href="' + s.active + '" target="_blank" rel="noopener">asking prices →</a>' +
-                '<a href="' + s.sold + '" target="_blank" rel="noopener">SOLD prices →</a>' +
-                '</span></div>';
-        }).join("");
+        searches.forEach(function (s) {
+            var row = document.createElement("div");
+            row.className = "bp-search";
+
+            var label = document.createElement("span");
+            label.className = "bp-search-label";
+            label.appendChild(document.createTextNode((s.kind === "isbn" ? "by ISBN" : "by title") + ": "));
+            var em = document.createElement("em");
+            em.textContent = s.label || s.query || "";
+            label.appendChild(em);
+
+            var linksSpan = document.createElement("span");
+            linksSpan.className = "bp-search-links";
+            [
+                [s.active, "asking prices →"],
+                [s.sold, "SOLD prices →"],
+            ].forEach(function (pair) {
+                var safeHref = safeEbaySearchUrl(pair[0]);
+                if (!safeHref) return;
+                var a = document.createElement("a");
+                a.setAttribute("href", safeHref);
+                a.setAttribute("target", "_blank");
+                a.setAttribute("rel", "noopener");
+                a.textContent = pair[1];
+                linksSpan.appendChild(a);
+            });
+
+            row.appendChild(label);
+            row.appendChild(linksSpan);
+            box.appendChild(row);
+        });
     }
 
     // The chosen binding carries its own package. Honour the toggle, and never
@@ -808,6 +851,27 @@
             });
     }
 
+    function validateDraftUrl(rawUrl) {
+        var fallback = "/books/drafts";
+        if (typeof rawUrl !== "string") return fallback;
+        var trimmed = rawUrl.trim();
+        if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("/\\")) return fallback;
+        try {
+            var parsed = new URL(trimmed, window.location.origin);
+            if (
+                (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+                parsed.origin === window.location.origin &&
+                !parsed.username &&
+                !parsed.password
+            ) {
+                return parsed.pathname + parsed.search + parsed.hash;
+            }
+            return fallback;
+        } catch (_e) {
+            return fallback;
+        }
+    }
+
     function createDraft() {
         var btn = $("bp-create-btn");
         var result = $("bp-result");
@@ -833,7 +897,7 @@
                 // offers created through the Inventory API, so sending the seller
                 // there showed them a page without their new draft on it, which
                 // read as "nothing happened".
-                var safeCreatedDraftUrl = isSafeUrl(out.data.draft_url) ? out.data.draft_url : "/books/drafts";
+                var safeCreatedDraftUrl = validateDraftUrl(out.data.draft_url);
                 result.innerHTML =
                     "Draft created — offer <strong>" + escapeHtml(out.data.offer_id) +
                     "</strong> (status " + escapeHtml(out.data.status) + ").<br>" +
@@ -843,7 +907,9 @@
                     + "these, so they are kept on the drafts page instead.</span>";
                 // It opens too, so the draft is not left to be hunted for. The
                 // List a Book tab stays where it is, ready for the next book.
-                window.open(safeCreatedDraftUrl, "_blank", "noopener");
+                if (safeCreatedDraftUrl.startsWith("/") && !safeCreatedDraftUrl.startsWith("//")) {
+                    window.open(safeCreatedDraftUrl, "_blank", "noopener");
+                }
                 // Clearing here too: the next action after a draft is another book,
                 // and a form that keeps the last one is how the wrong ISBN ends up on
                 // the next listing.

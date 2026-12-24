@@ -2537,13 +2537,13 @@ class eBayAdapter(MarketplaceAdapter):
             "EBAY_US": "0", "EBAY_CA": "2", "EBAY_GB": "3", "EBAY_AU": "15",
             "EBAY_DE": "77", "EBAY_FR": "71", "EBAY_IT": "101",
         }
-        from xml.sax.saxutils import escape as _xml_escape
+        from html import escape as _xml_escape
 
         site_id = site_ids.get(marketplace, "0")
         xml = (
             '<?xml version="1.0" encoding="utf-8"?>'
             '<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">'
-            f"<ItemID>{_xml_escape(str(item_id))}</ItemID><IncludeWatchCount>true</IncludeWatchCount>"
+            f"<ItemID>{_xml_escape(str(item_id), quote=False)}</ItemID><IncludeWatchCount>true</IncludeWatchCount>"
             "</GetItemRequest>"
         )
         try:

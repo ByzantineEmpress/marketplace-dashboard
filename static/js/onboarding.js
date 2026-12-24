@@ -7,9 +7,12 @@
 function setStatus(message, isError = false) {
     const el = document.getElementById("onboarding-status");
     if (!el) return;
-    el.innerHTML = message
-        ? `<span class="flash ${isError ? "flash--error" : "flash--success"} flash--inline">${message}</span>`
-        : "";
+    el.textContent = "";
+    if (!message) return;
+    const span = document.createElement("span");
+    span.className = `flash ${isError ? "flash--error" : "flash--success"} flash--inline`;
+    span.textContent = message;
+    el.appendChild(span);
 }
 
 async function createOwnTeam() {
@@ -23,9 +26,9 @@ async function createOwnTeam() {
             window.location.href = data.redirect || "/dashboard";
             return;
         }
-        setStatus(escapeHtml(data.error || "Could not create your workspace."), true);
+        setStatus(data.error || "Could not create your workspace.", true);
     } catch (e) {
-        setStatus(escapeHtml(e.message), true);
+        setStatus(e.message, true);
     } finally {
         if (btn) btn.disabled = false;
     }
@@ -70,12 +73,12 @@ async function requestAccess() {
             const wait = data.retry_after_seconds
                 ? ` Try again in about ${Math.ceil(data.retry_after_seconds / 60)} minute(s).`
                 : ""
-            setStatus(`✗ ${escapeHtml(data.error || "Too many requests.")}${wait}`, true);
+            setStatus(`✗ ${data.error || "Too many requests."}${wait}`, true);
         } else {
-            setStatus(`✗ ${escapeHtml(data.error || "Could not send your request.")}`, true);
+            setStatus(`✗ ${data.error || "Could not send your request."}`, true);
         }
     } catch (e) {
-        setStatus(`✗ ${escapeHtml(e.message)}`, true);
+        setStatus(`✗ ${e.message}`, true);
     } finally {
         if (btn) btn.disabled = false;
     }

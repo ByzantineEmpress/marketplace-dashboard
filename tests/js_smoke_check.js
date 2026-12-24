@@ -17,12 +17,23 @@ const target = process.argv[2]
 
 function makeElement(id) {
     const listeners = {};
+    const attrs = {};
     const element = {
+        tagName: String(id || "").toUpperCase(),
         id,
+        className: "",
         hidden: false,
         disabled: false,
         value: "",
-        textContent: "",
+        _textContent: "",
+        get textContent() {
+            if (this._textContent) return this._textContent;
+            return this.children.map(c => c.textContent || "").join("");
+        },
+        set textContent(v) {
+            this._textContent = v == null ? "" : String(v);
+            if (this._textContent === "") this.children = [];
+        },
         innerHTML: "",
         dataset: {},
         style: {},
@@ -36,12 +47,16 @@ function makeElement(id) {
         },
         addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
         removeEventListener() {},
-        setAttribute() {},
-        getAttribute() { return null; },
-        removeAttribute() {},
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+        removeAttribute(k) { delete attrs[k]; },
         appendChild(c) { this.children.push(c); return c; },
         insertBefore(c) { this.children.push(c); return c; },
-        removeChild() {},
+        removeChild(c) {
+            const idx = this.children.indexOf(c);
+            if (idx >= 0) this.children.splice(idx, 1);
+        },
+        replaceWith() {},
         remove() {},
         focus() {},
         blur() {},
@@ -49,7 +64,24 @@ function makeElement(id) {
         closest() { return null; },
         contains() { return false; },
         querySelector() { return null; },
-        querySelectorAll() { return []; },
+        querySelectorAll(selector) {
+            const out = [];
+            const walk = (node) => {
+                (node.children || []).forEach(child => {
+                    const tag = String(child.tagName || "").toLowerCase();
+                    const classes = String(child.className || "").split(/\s+/).filter(Boolean);
+                    if (
+                        (selector === "tr" && tag === "tr") ||
+                        (selector === "th.sortable" && tag === "th" && classes.includes("sortable"))
+                    ) {
+                        out.push(child);
+                    }
+                    walk(child);
+                });
+            };
+            walk(this);
+            return out;
+        },
         getBoundingClientRect() {
             return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 };
         },
@@ -93,6 +125,8 @@ const documentStub = {
         return [];
     },
     createElement: (tag) => makeElement(tag),
+    createElementNS: (_ns, tag) => makeElement(tag),
+    createTextNode: (text) => ({ tagName: "#TEXT", textContent: String(text ?? ""), children: [] }),
     createDocumentFragment: () => makeElement("#fragment"),
     addEventListener(type, fn) { if (type === "DOMContentLoaded") domReady.push(fn); },
     removeEventListener() {},
@@ -270,10 +304,10 @@ if (!domReady.length) {
     }
     await new Promise(r => setTimeout(r, 40));
 
-    const tableHeadHtml = String(head.innerHTML || "");
-    const tableBodyHtml = String(body.innerHTML || "");
-    const thCount = (tableHeadHtml.match(/<th/g) || []).length;
-    const trCount = (tableBodyHtml.match(/<tr/g) || []).length;
+    const headRow = head.children[0];
+    const thCount = headRow ? headRow.children.filter(c => String(c.tagName).toLowerCase() === "th").length : 0;
+    const trCount = body.children.filter(c => String(c.tagName).toLowerCase() === "tr").length;
+    const tableBodyText = body.children.map(c => c.textContent || "").join(" ");
 
     if (errors.length) {
         console.error("FAIL");
@@ -288,7 +322,7 @@ if (!domReady.length) {
         console.error("FAIL: switching to the table rendered no rows");
         process.exit(1);
     }
-    if (tableBodyHtml.includes("undefined")) {
+    if (tableBodyText.includes("undefined")) {
         console.error("FAIL: a table cell rendered the literal text undefined");
         process.exit(1);
     }

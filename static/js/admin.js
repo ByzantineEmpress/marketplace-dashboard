@@ -9,9 +9,42 @@
    by CSP. Shared helpers (escapeHtml) come from app.js.
    ================================================================ */
 
+function setFlashNode(container, tag, className, text) {
+    if (!container) return;
+    container.textContent = "";
+    if (!text) return;
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    node.textContent = text;
+    container.appendChild(node);
+}
+
+/* Exact allowlist of marketplace OAuth authorization hosts (src/adapters/*). */
+const ALLOWED_OAUTH_HOSTS = new Set([
+    "auth.ebay.com",
+    "www.etsy.com",
+    "sellercentral.amazon.com",
+    "poshmark.com",
+]);
+
+function parseSafeOAuthUrl(rawUrl) {
+    if (typeof rawUrl !== "string") return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== "https:") return null;
+        if (parsed.username || parsed.password || parsed.port) return null;
+        if (!ALLOWED_OAUTH_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+        return parsed.href;
+    } catch (_e) {
+        return null;
+    }
+}
+
 async function startOAuth(platform) {
     const log = document.getElementById("sync-log");
-    log.innerHTML = `<p>Redirecting to ${escapeHtml(platform)} for authorisation...</p>`;
+    setFlashNode(log, "p", "", `Redirecting to ${platform} for authorisation...`);
 
     try {
         const resp = await fetch("/api/accounts/connect", {
@@ -22,18 +55,23 @@ async function startOAuth(platform) {
         const data = await resp.json();
 
         if (data.auth_url) {
-            window.location.href = data.auth_url;
+            const safeAuthUrl = parseSafeOAuthUrl(data.auth_url);
+            if (!safeAuthUrl) {
+                setFlashNode(log, "p", "flash flash--error", "Error: Refusing redirect to untrusted authorization URL.");
+                return;
+            }
+            window.location.href = safeAuthUrl;
         } else {
-            log.innerHTML = `<p class="flash flash--error">Error: ${escapeHtml(data.error || "Unknown error")}</p>`;
+            setFlashNode(log, "p", "flash flash--error", `Error: ${data.error || "Unknown error"}`);
         }
     } catch (e) {
-        log.innerHTML = `<p class="flash flash--error">Connection failed: ${escapeHtml(e.message)}</p>`;
+        setFlashNode(log, "p", "flash flash--error", `Connection failed: ${e.message}`);
     }
 }
 
 async function syncPlatform(platform) {
     const log = document.getElementById("sync-log");
-    log.innerHTML = `<p>Syncing ${escapeHtml(platform)} listings...</p>`;
+    setFlashNode(log, "p", "", `Syncing ${platform} listings...`);
 
     try {
         const resp = await fetch("/api/accounts/sync", {
@@ -45,13 +83,18 @@ async function syncPlatform(platform) {
 
         if (data.ok) {
             const r = data.result || {};
-            log.innerHTML = `<p class="flash flash--success">✓ Synced ${escapeHtml(data.platform || platform)}: fetched ${Number(r.listings_fetched ?? 0)}, added ${Number(r.listings_added ?? 0)}, updated ${Number(r.listings_updated ?? 0)}</p>`;
+            setFlashNode(
+                log,
+                "p",
+                "flash flash--success",
+                `✓ Synced ${data.platform || platform}: fetched ${Number(r.listings_fetched ?? 0)}, added ${Number(r.listings_added ?? 0)}, updated ${Number(r.listings_updated ?? 0)}`
+            );
         } else {
-            const errors = (data.errors || [data.error || "Unknown error"]).map(err => escapeHtml(String(err)));
-            log.innerHTML = `<p class="flash flash--error">✗ Sync failed: ${errors.join("; ")}</p>`;
+            const errors = (data.errors || [data.error || "Unknown error"]).map(err => String(err));
+            setFlashNode(log, "p", "flash flash--error", `✗ Sync failed: ${errors.join("; ")}`);
         }
     } catch (e) {
-        log.innerHTML = `<p class="flash flash--error">Sync error: ${escapeHtml(e.message)}</p>`;
+        setFlashNode(log, "p", "flash flash--error", `Sync error: ${e.message}`);
     }
 }
 
@@ -361,12 +404,14 @@ async function loadMailUsage() {
 async function sendTestEmail() {
     const status = document.getElementById("smtp-test-status");
     const recipient = (document.getElementById("smtp-test-recipient")?.value || "").trim();
-    const setStatus = (html) => { if (status) status.innerHTML = html; };
+    const setStatus = (text, cls = "") => {
+        setFlashNode(status, "span", cls ? `flash ${cls} flash--inline` : "flash flash--inline", text);
+    };
     if (!recipient || !recipient.includes("@")) {
-        setStatus('<span class="flash flash--error flash--inline">✗ Enter a recipient address first.</span>');
+        setStatus("✗ Enter a recipient address first.", "flash--error");
         return;
     }
-    setStatus('<span class="flash flash--inline">Sending…</span>');
+    setStatus("Sending…");
     try {
         const resp = await fetch("/api/settings/test-email", {
             method: "POST",
@@ -375,12 +420,12 @@ async function sendTestEmail() {
         });
         const data = await resp.json();
         if (data.ok) {
-            setStatus(`<span class="flash flash--success flash--inline">✓ ${escapeHtml(data.message)}</span>`);
+            setStatus(`✓ ${data.message}`, "flash--success");
         } else {
-            setStatus(`<span class="flash flash--error flash--inline">✗ ${escapeHtml(data.error || ("HTTP " + resp.status))}</span>`);
+            setStatus(`✗ ${data.error || ("HTTP " + resp.status)}`, "flash--error");
         }
     } catch (e) {
-        setStatus(`<span class="flash flash--error flash--inline">✗ ${escapeHtml(e.message)}</span>`);
+        setStatus(`✗ ${e.message}`, "flash--error");
     }
 }
 
@@ -474,9 +519,7 @@ async function loadTeams() {
 
 function showUsersStatus(message, isError = false) {
     const el = document.getElementById("users-status");
-    if (el) {
-        el.innerHTML = `<span class="flash ${isError ? "flash--error" : "flash--success"} flash--inline">${message}</span>`;
-    }
+    setFlashNode(el, "span", `flash ${isError ? "flash--error" : "flash--success"} flash--inline`, message);
 }
 
 async function loadUsers() {
@@ -535,23 +578,19 @@ async function setUserAdmin(userId, makeAdmin, name) {
         });
         const data = await resp.json();
         if (data.ok) {
-            showUsersStatus(`✓ ${escapeHtml(name)} is ${makeAdmin ? "now an admin" : "no longer an admin"}.`);
+            showUsersStatus(`✓ ${name} is ${makeAdmin ? "now an admin" : "no longer an admin"}.`);
             loadUsers();
         } else {
-            showUsersStatus(`✗ ${escapeHtml(data.error || "Could not update that user")}`, true);
+            showUsersStatus(`✗ ${data.error || "Could not update that user"}`, true);
         }
     } catch (e) {
-        showUsersStatus(`✗ ${escapeHtml(e.message)}`, true);
+        showUsersStatus(`✗ ${e.message}`, true);
     }
 }
 
 function showJoinRequestsStatus(message, isError = false) {
     const el = document.getElementById("join-requests-status");
-    if (el) {
-        el.innerHTML = message
-            ? `<span class="flash ${isError ? "flash--error" : "flash--success"} flash--inline">${message}</span>`
-            : "";
-    }
+    setFlashNode(el, "span", `flash ${isError ? "flash--error" : "flash--success"} flash--inline`, message);
 }
 
 async function loadJoinRequests() {
@@ -609,16 +648,16 @@ async function decideJoinRequest(requestId, decision, name) {
         if (data.ok) {
             showJoinRequestsStatus(
                 decision === "approve"
-                    ? `✓ Approved — ${escapeHtml(name)} can now see that team's listings.`
-                    : `✓ Declined ${escapeHtml(name)}'s request.`
+                    ? `✓ Approved — ${name} can now see that team's listings.`
+                    : `✓ Declined ${name}'s request.`
             );
             loadJoinRequests();
             loadTeams();
         } else {
-            showJoinRequestsStatus(`✗ ${escapeHtml(data.error || "Could not update that request")}`, true);
+            showJoinRequestsStatus(`✗ ${data.error || "Could not update that request"}`, true);
         }
     } catch (e) {
-        showJoinRequestsStatus(`✗ ${escapeHtml(e.message)}`, true);
+        showJoinRequestsStatus(`✗ ${e.message}`, true);
     }
 }
 

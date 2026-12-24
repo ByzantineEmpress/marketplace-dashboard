@@ -376,7 +376,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const cH = H - padT - padB;
 
         if (points.length === 0) {
-            svg.innerHTML = "";
+            svg.textContent = "";
             return;
         }
 
@@ -414,30 +414,42 @@ document.addEventListener("DOMContentLoaded", () => {
         }
 
         const zeroY = getY(0);
+        const SVG_NS = "http://www.w3.org/2000/svg";
+        function svgEl(tag, attrs, text) {
+            const node = document.createElementNS(SVG_NS, tag);
+            if (attrs) {
+                Object.keys(attrs).forEach(k => node.setAttribute(k, String(attrs[k])));
+            }
+            if (text !== undefined && text !== null) node.textContent = String(text);
+            return node;
+        }
+
+        svg.textContent = "";
+
+        const defs = svgEl("defs");
+        const grad = svgEl("linearGradient", { id: "chartRevGrad", x1: "0", y1: "0", x2: "0", y2: "1" });
+        grad.appendChild(svgEl("stop", { offset: "0%", "stop-color": "#3b82f6", "stop-opacity": "0.32" }));
+        grad.appendChild(svgEl("stop", { offset: "100%", "stop-color": "#3b82f6", "stop-opacity": "0.01" }));
+        defs.appendChild(grad);
+        svg.appendChild(defs);
 
         // Generate Grid Lines and Y-Axis labels (4 steps: 0, 33%, 66%, 100%)
-        let gridHtml = `
-            <defs>
-                <linearGradient id="chartRevGrad" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.32"/>
-                    <stop offset="100%" stop-color="#3b82f6" stop-opacity="0.01"/>
-                </linearGradient>
-            </defs>
-        `;
-
         const steps = 4;
         for (let s = 0; s <= steps; s++) {
             const val = niceMin + (valRange * s / steps);
             const y = getY(val);
             const labelStr = `${sym}${Math.round(val)}`;
-            gridHtml += `
-                <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3"/>
-                <text x="${padL - 8}" y="${(y + 4).toFixed(1)}" fill="var(--text-muted)" font-size="11" font-weight="500" text-anchor="end">${labelStr}</text>
-            `;
+            svg.appendChild(svgEl("line", {
+                x1: padL, y1: y.toFixed(1), x2: W - padR, y2: y.toFixed(1),
+                stroke: "var(--border)", "stroke-width": "1", "stroke-dasharray": "3 3",
+            }));
+            svg.appendChild(svgEl("text", {
+                x: padL - 8, y: (y + 4).toFixed(1),
+                fill: "var(--text-muted)", "font-size": "11", "font-weight": "500", "text-anchor": "end",
+            }, labelStr));
         }
 
         // X-Axis labels
-        let axisHtml = "";
         const n = points.length;
         let labelStep = 1;
         if (n > 14) labelStep = 5;
@@ -446,9 +458,10 @@ document.addEventListener("DOMContentLoaded", () => {
         points.forEach((p, i) => {
             if (i % labelStep === 0 || i === n - 1) {
                 const x = getX(i);
-                axisHtml += `
-                    <text x="${x.toFixed(1)}" y="${(H - 12)}" fill="var(--text-muted)" font-size="11" font-weight="500" text-anchor="middle">${escapeHtml(p.label || '')}</text>
-                `;
+                svg.appendChild(svgEl("text", {
+                    x: x.toFixed(1), y: H - 12,
+                    fill: "var(--text-muted)", "font-size": "11", "font-weight": "500", "text-anchor": "middle",
+                }, p.label || ""));
             }
         });
 
@@ -466,52 +479,50 @@ document.addEventListener("DOMContentLoaded", () => {
         const profPoints = points.map((p, i) => `${getX(i).toFixed(1)},${getY(p.profit || 0).toFixed(1)}`);
         const profLinePath = "M " + profPoints.join(" L ");
 
-        // Dots & Interactive Hover columns
-        let dotsHtml = "";
-        let hoverBands = "";
-        const bandWidth = points.length > 1 ? (cW / (points.length - 1)) : cW;
+        svg.appendChild(svgEl("path", { d: revAreaPath, fill: "url(#chartRevGrad)" }));
+        svg.appendChild(svgEl("path", {
+            d: revLinePath, fill: "none", stroke: "#3b82f6", "stroke-width": "2.5",
+            "stroke-linejoin": "round", "stroke-linecap": "round",
+        }));
+        svg.appendChild(svgEl("path", {
+            d: profLinePath, fill: "none", stroke: "#10b981", "stroke-width": "2",
+            "stroke-linejoin": "round", "stroke-linecap": "round",
+        }));
 
+        // Dots
+        const bandWidth = points.length > 1 ? (cW / (points.length - 1)) : cW;
         points.forEach((p, i) => {
             const x = getX(i);
             const yRev = getY(p.revenue || 0);
             const yProf = getY(p.profit || 0);
-
             if (p.revenue > 0 || p.profit !== 0) {
-                dotsHtml += `
-                    <circle cx="${x.toFixed(1)}" cy="${yRev.toFixed(1)}" r="3.5" fill="#3b82f6" stroke="var(--bg-surface)" stroke-width="1.5"/>
-                    <circle cx="${x.toFixed(1)}" cy="${yProf.toFixed(1)}" r="3.5" fill="#10b981" stroke="var(--bg-surface)" stroke-width="1.5"/>
-                `;
+                svg.appendChild(svgEl("circle", {
+                    cx: x.toFixed(1), cy: yRev.toFixed(1), r: "3.5",
+                    fill: "#3b82f6", stroke: "var(--bg-surface)", "stroke-width": "1.5",
+                }));
+                svg.appendChild(svgEl("circle", {
+                    cx: x.toFixed(1), cy: yProf.toFixed(1), r: "3.5",
+                    fill: "#10b981", stroke: "var(--bg-surface)", "stroke-width": "1.5",
+                }));
             }
-
-            const rx = x - bandWidth / 2;
-            hoverBands += `
-                <rect class="chart-hover-band" data-idx="${i}" x="${rx.toFixed(1)}" y="${padT}" width="${bandWidth.toFixed(1)}" height="${cH.toFixed(1)}" fill="transparent" style="cursor: pointer;"/>
-            `;
         });
 
         // Guidelines & active indicator points
-        const guideHtml = `<line id="chart-guideline" x1="0" y1="${padT}" x2="0" y2="${padT + cH}" stroke="var(--text-muted)" stroke-width="1" stroke-dasharray="2 2" opacity="0"/>`;
-        const activeRevDot = `<circle id="chart-active-rev-dot" cx="0" cy="0" r="5.5" fill="#3b82f6" stroke="#fff" stroke-width="2" opacity="0"/>`;
-        const activeProfDot = `<circle id="chart-active-prof-dot" cx="0" cy="0" r="5.5" fill="#10b981" stroke="#fff" stroke-width="2" opacity="0"/>`;
-
-        svg.innerHTML = `
-            ${gridHtml}
-            ${axisHtml}
-            <path d="${revAreaPath}" fill="url(#chartRevGrad)" />
-            <path d="${revLinePath}" fill="none" stroke="#3b82f6" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
-            <path d="${profLinePath}" fill="none" stroke="#10b981" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-            ${dotsHtml}
-            ${guideHtml}
-            ${activeRevDot}
-            ${activeProfDot}
-            ${hoverBands}
-        `;
-
-        // Tooltip handlers
-        const bands = svg.querySelectorAll(".chart-hover-band");
-        const guide = svg.querySelector("#chart-guideline");
-        const dotR = svg.querySelector("#chart-active-rev-dot");
-        const dotP = svg.querySelector("#chart-active-prof-dot");
+        const guide = svgEl("line", {
+            id: "chart-guideline", x1: "0", y1: padT, x2: "0", y2: padT + cH,
+            stroke: "var(--text-muted)", "stroke-width": "1", "stroke-dasharray": "2 2", opacity: "0",
+        });
+        const dotR = svgEl("circle", {
+            id: "chart-active-rev-dot", cx: "0", cy: "0", r: "5.5",
+            fill: "#3b82f6", stroke: "#fff", "stroke-width": "2", opacity: "0",
+        });
+        const dotP = svgEl("circle", {
+            id: "chart-active-prof-dot", cx: "0", cy: "0", r: "5.5",
+            fill: "#10b981", stroke: "#fff", "stroke-width": "2", opacity: "0",
+        });
+        svg.appendChild(guide);
+        svg.appendChild(dotR);
+        svg.appendChild(dotP);
 
         function showTooltip(idx) {
             const p = points[idx];
@@ -541,21 +552,22 @@ document.addEventListener("DOMContentLoaded", () => {
             const profColor = (p.profit || 0) >= 0 ? "var(--success)" : "var(--danger)";
             const countStr = `${p.sold_count || 0} ${p.sold_count === 1 ? 'sale' : 'sales'}`;
 
-            tooltip.innerHTML = `
-                <div class="chart-tooltip-date">${escapeHtml(p.date || p.label)}</div>
-                <div class="chart-tooltip-row">
-                    <span class="chart-tooltip-label" style="color:#3b82f6;">● Revenue:</span>
-                    <span class="chart-tooltip-val">${sym}${(p.revenue || 0).toFixed(2)} ${cur}</span>
-                </div>
-                <div class="chart-tooltip-row">
-                    <span class="chart-tooltip-label" style="color:#10b981;">● Realized Profit:</span>
-                    <span class="chart-tooltip-val" style="color:${profColor};">${profPrefix}${sym}${(p.profit || 0).toFixed(2)} ${cur}</span>
-                </div>
-                <div class="chart-tooltip-row">
-                    <span class="chart-tooltip-label">Volume:</span>
-                    <span class="chart-tooltip-val">${countStr}</span>
-                </div>
-            `;
+            tooltip.textContent = "";
+            tooltip.appendChild(dashEl("div", { className: "chart-tooltip-date", text: p.date || p.label || "" }));
+
+            const addTooltipRow = (labelText, labelColor, valText, valColor) => {
+                const row = dashEl("div", { className: "chart-tooltip-row" });
+                const lbl = dashEl("span", { className: "chart-tooltip-label", text: labelText });
+                if (labelColor) lbl.style.color = labelColor;
+                const val = dashEl("span", { className: "chart-tooltip-val", text: valText });
+                if (valColor) val.style.color = valColor;
+                row.appendChild(lbl);
+                row.appendChild(val);
+                tooltip.appendChild(row);
+            };
+            addTooltipRow("● Revenue:", "#3b82f6", `${sym}${(p.revenue || 0).toFixed(2)} ${cur}`);
+            addTooltipRow("● Realized Profit:", "#10b981", `${profPrefix}${sym}${(p.profit || 0).toFixed(2)} ${cur}`, profColor);
+            addTooltipRow("Volume:", "", countStr);
 
             if (wrapper) {
                 const rect = wrapper.getBoundingClientRect();
@@ -574,14 +586,20 @@ document.addEventListener("DOMContentLoaded", () => {
             if (dotP) dotP.setAttribute("opacity", "0");
         }
 
-        bands.forEach(b => {
-            const idx = parseInt(b.getAttribute("data-idx"), 10);
-            b.addEventListener("mouseenter", () => showTooltip(idx));
-            b.addEventListener("mousemove", () => showTooltip(idx));
-            b.addEventListener("mouseleave", hideTooltip);
-            b.addEventListener("touchstart", (e) => {
-                showTooltip(idx);
-            }, { passive: true });
+        points.forEach((_p, i) => {
+            const x = getX(i);
+            const rx = x - bandWidth / 2;
+            const band = svgEl("rect", {
+                class: "chart-hover-band", "data-idx": i,
+                x: rx.toFixed(1), y: padT, width: bandWidth.toFixed(1), height: cH.toFixed(1),
+                fill: "transparent",
+            });
+            band.style.cursor = "pointer";
+            band.addEventListener("mouseenter", () => showTooltip(i));
+            band.addEventListener("mousemove", () => showTooltip(i));
+            band.addEventListener("mouseleave", hideTooltip);
+            band.addEventListener("touchstart", () => showTooltip(i), { passive: true });
+            svg.appendChild(band);
         });
 
         if (wrapper) {
@@ -675,120 +693,240 @@ document.addEventListener("DOMContentLoaded", () => {
 
         const price = listing.price_raw || `$${((listing.price_cents || 0) / 100).toFixed(2)}`;
         const image = listing.image_url || "/static/img/placeholder.svg";
+        const safeImage = isSafeUrl(image) ? image : "/static/img/placeholder.svg";
 
-        let teamOptions = `<option value="">Shared (No team)</option>`;
-        loadedTeams.forEach(t => {
-            const selected = listing.team_id === t.id ? "selected" : "";
-            teamOptions += `<option value="${t.id}" ${selected}>${escapeHtml(t.name)}</option>`;
+        modalBody.textContent = "";
+
+        // Media preview
+        const mediaDiv = dashEl("div", { className: "modal-media" });
+        const mediaImg = dashEl("img", {
+            attrs: { src: safeImage, alt: listing.title || "Listing", loading: "lazy" },
         });
+        mediaDiv.appendChild(mediaImg);
+        modalBody.appendChild(mediaDiv);
 
-        modalBody.innerHTML = `
-            <div class="modal-media">
-                <img src="${escapeHtml(isSafeUrl(image) ? image : '/static/img/placeholder.svg')}" alt="${escapeHtml(listing.title || 'Listing')}" loading="lazy">
-            </div>
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; margin-bottom: 12px; gap: 8px; flex-wrap: wrap;">
-                <span style="font-size: 12px; color: var(--text-muted);">Photo:</span>
-                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
-                    <input type="file" class="detail-camera-file" accept="image/*" capture="environment" style="display: none;">
-                    <button type="button" class="btn btn--sm btn--outline detail-camera-btn">Take Photo</button>
-                    <input type="file" class="detail-image-file" accept="image/*" style="display: none;">
-                    <button type="button" class="btn btn--sm btn--outline detail-upload-img-btn">Gallery</button>
-                    <input type="text" class="detail-image-url-input form-input" placeholder="Or paste image URL" value="${escapeHtml(listing.image_url || '')}" style="font-size: 12px; padding: 5px 8px; width: 165px;">
-                </div>
-            </div>
-            <div class="modal-price-row">
-                <div class="modal-price">
-                    ${listing.discount_cents > 0 && listing.original_price_cents > listing.price_cents
-                        ? `<span class="price-orig-strike">$${(listing.original_price_cents / 100).toFixed(2)}</span>` : ""}
-                    ${escapeHtml(price)}
-                    <span style="font-size:14px;font-weight:normal;color:var(--text-muted);">${escapeHtml(listing.currency || 'CAD')}</span>
-                    ${listing.discount_cents > 0 && listing.original_price_cents > 0
-                        ? `<span class="badge-discount">−${Math.round((listing.discount_cents / listing.original_price_cents) * 100)}% off</span>` : ""}
-                </div>
-                <div>
-                    <span class="card-status card-status--${escapeHtml(listing.status || 'unknown')}">${listing.status === 'written_off' ? 'Written Off' : escapeHtml(listing.status || 'unknown')}</span>
-                    ${listing.is_sold && listing.status !== 'sold' ? '<span class="card-status card-status--sold">Sold</span>' : ''}
-                </div>
-            </div>
+        // Photo controls row
+        const photoRow = dashEl("div", {
+            style: "display: flex; justify-content: space-between; align-items: center; margin-top: 8px; margin-bottom: 12px; gap: 8px; flex-wrap: wrap;",
+        });
+        photoRow.appendChild(dashEl("span", { style: "font-size: 12px; color: var(--text-muted);", text: "Photo:" }));
+        const photoControls = dashEl("div", { style: "display: flex; gap: 6px; align-items: center; flex-wrap: wrap;" });
+        photoControls.appendChild(dashEl("input", {
+            className: "detail-camera-file",
+            style: "display: none;",
+            attrs: { type: "file", accept: "image/*", capture: "environment" },
+        }));
+        photoControls.appendChild(dashEl("button", {
+            className: "btn btn--sm btn--outline detail-camera-btn",
+            attrs: { type: "button" },
+            text: "Take Photo",
+        }));
+        photoControls.appendChild(dashEl("input", {
+            className: "detail-image-file",
+            style: "display: none;",
+            attrs: { type: "file", accept: "image/*" },
+        }));
+        photoControls.appendChild(dashEl("button", {
+            className: "btn btn--sm btn--outline detail-upload-img-btn",
+            attrs: { type: "button" },
+            text: "Gallery",
+        }));
+        const imgUrlInput = dashEl("input", {
+            className: "detail-image-url-input form-input",
+            style: "font-size: 12px; padding: 5px 8px; width: 165px;",
+            attrs: { type: "text", placeholder: "Or paste image URL" },
+        });
+        imgUrlInput.value = listing.image_url || "";
+        photoControls.appendChild(imgUrlInput);
+        photoRow.appendChild(photoControls);
+        modalBody.appendChild(photoRow);
 
-            ${renderGroupSection(listing)}
+        // Price & status row
+        const priceRow = dashEl("div", { className: "modal-price-row" });
+        const priceDiv = dashEl("div", { className: "modal-price" });
+        if (listing.discount_cents > 0 && listing.original_price_cents > listing.price_cents) {
+            priceDiv.appendChild(dashEl("span", {
+                className: "price-orig-strike",
+                text: `$${(listing.original_price_cents / 100).toFixed(2)}`,
+            }));
+            priceDiv.appendChild(document.createTextNode(" "));
+        }
+        priceDiv.appendChild(document.createTextNode(`${price} `));
+        priceDiv.appendChild(dashEl("span", {
+            style: "font-size:14px;font-weight:normal;color:var(--text-muted);",
+            text: listing.currency || "CAD",
+        }));
+        if (listing.discount_cents > 0 && listing.original_price_cents > 0) {
+            priceDiv.appendChild(document.createTextNode(" "));
+            priceDiv.appendChild(dashEl("span", {
+                className: "badge-discount",
+                text: `−${Math.round((listing.discount_cents / listing.original_price_cents) * 100)}% off`,
+            }));
+        }
+        priceRow.appendChild(priceDiv);
+        const statusWrap = dashEl("div");
+        const statusKey = listing.status || "unknown";
+        statusWrap.appendChild(dashEl("span", {
+            className: `card-status card-status--${statusKey}`,
+            text: statusKey === "written_off" ? "Written Off" : statusKey,
+        }));
+        if (listing.is_sold && listing.status !== "sold") {
+            statusWrap.appendChild(document.createTextNode(" "));
+            statusWrap.appendChild(dashEl("span", { className: "card-status card-status--sold", text: "Sold" }));
+        }
+        priceRow.appendChild(statusWrap);
+        modalBody.appendChild(priceRow);
 
-            <!-- Multi-Channel Cross-Listing Section -->
-            <div class="modal-platforms-section econ-card">
-                <div class="econ-card__head">
-                    <span class="econ-card__title">Listed On (Channels &amp; Marketplaces)</span>
-                    <span style="font-size: 11.5px; color: var(--text-muted);">Mark all active channels</span>
-                </div>
-                <div class="platforms-grid detail-platforms-grid">
-                    ${renderPlatformChips(listing, "detail-platform-cb", "")}
-                </div>
-            </div>
+        const groupSectionEl = buildGroupSectionEl(listing);
+        if (groupSectionEl) modalBody.appendChild(groupSectionEl);
 
-            <div class="modal-details-grid">
-                <div class="modal-detail-item">
-                    <span class="modal-detail-label">Quantity</span>
-                    <span class="modal-detail-value">${listing.available_quantity ?? '—'}</span>
-                </div>
-                ${renderEngagementMetrics(listing)}
-                <div class="modal-detail-item">
-                    <span class="modal-detail-label">SKU</span>
-                    <span class="modal-detail-value">${escapeHtml(listing.sku || 'None')}</span>
-                </div>
-                <div class="modal-detail-item">
-                    <span class="modal-detail-label">Platform</span>
-                    <span class="modal-detail-value">${listing.platform ? escapeHtml(listing.platform.toUpperCase()) : '—'}</span>
-                </div>
-            </div>
-            ${listing.description ? `
-                <div style="margin-bottom: 14px;">
-                    <span class="modal-detail-label" style="display:block;margin-bottom:6px;">Description</span>
-                    <div class="modal-description">${escapeHtml(String(listing.description).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim())}</div>
-                </div>
-            ` : ''}
+        // Multi-Channel Cross-Listing Section
+        const platSection = dashEl("div", { className: "modal-platforms-section econ-card" });
+        const platHead = dashEl("div", { className: "econ-card__head" });
+        platHead.appendChild(dashEl("span", { className: "econ-card__title", text: "Listed On (Channels & Marketplaces)" }));
+        platHead.appendChild(dashEl("span", { style: "font-size: 11.5px; color: var(--text-muted);", text: "Mark all active channels" }));
+        platSection.appendChild(platHead);
+        const platGrid = dashEl("div", { className: "platforms-grid detail-platforms-grid" });
+        buildPlatformChipNodes(listing, "detail-platform-cb", "").forEach(n => platGrid.appendChild(n));
+        platSection.appendChild(platGrid);
+        modalBody.appendChild(platSection);
 
-            ${renderSaleEconomics(listing)}
+        // Details grid
+        const detailsGrid = dashEl("div", { className: "modal-details-grid" });
+        const addDetailItem = (label, value) => {
+            const item = dashEl("div", { className: "modal-detail-item" });
+            item.appendChild(dashEl("span", { className: "modal-detail-label", text: label }));
+            item.appendChild(dashEl("span", { className: "modal-detail-value", text: String(value) }));
+            detailsGrid.appendChild(item);
+        };
+        addDetailItem("Quantity", listing.available_quantity ?? "—");
+        buildEngagementMetricNodes(listing).forEach(n => detailsGrid.appendChild(n));
+        addDetailItem("SKU", listing.sku || "None");
+        addDetailItem("Platform", listing.platform ? listing.platform.toUpperCase() : "—");
+        modalBody.appendChild(detailsGrid);
 
-            <!-- Costs, Parts & Profit Breakdown -->
-            <div class="modal-costs-section econ-card">
-                <div class="econ-card__head">
-                    <span class="econ-card__title">Costs, Postage &amp; Parts (${escapeHtml(listing.currency || 'CAD')})</span>
-                    <span style="font-size: 11.5px; color: var(--text-muted);">All platforms</span>
-                </div>
-                <div class="form-row form-row--3" style="margin-bottom: 12px;">
-                    <div class="form-group" style="margin-bottom: 0;">
-                        <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;">Bought For / Cost</label>
-                        <input type="number" step="0.01" min="0" class="detail-purchase-price-input form-input" value="${(listing.purchase_price !== undefined ? listing.purchase_price : 0).toFixed(2)}">
-                        <label class="cost-free-toggle" title="Records a deliberate $0 cost, so this listing stops counting as 'cost missing'">
-                            <input type="checkbox" class="detail-cost-free-cb" ${listing.cost_is_free ? "checked" : ""}>
-                            <span>Got it free</span>
-                        </label>
-                    </div>
-                    <div class="form-group" style="margin-bottom: 0;">
-                        <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;">Selling / Sold Price</label>
-                        <input type="number" step="0.01" min="0" class="detail-selling-price-input form-input" value="${((listing.price_cents || 0) / 100).toFixed(2)}">
-                    </div>
-                    <div class="form-group" style="margin-bottom: 0;">
-                        <label style="font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;">Postage You Paid</label>
-                        <input type="number" step="0.01" min="0" class="detail-shipping-cost-input form-input" value="${((listing.shipping_cost_cents || 0) / 100).toFixed(2)}" title="What you paid to ship it (label + carrier adjustments).">
-                    </div>
-                </div>
-                <div style="margin-bottom: 10px;">
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                        <label style="font-size: 12px; font-weight: 600; margin: 0;">Parts &amp; Repairs Added</label>
-                        <button type="button" class="btn btn--sm btn--outline detail-add-part-btn">+ Add Part</button>
-                    </div>
-                    <div class="detail-parts-list" style="display: flex; flex-direction: column; gap: 6px;"></div>
-                </div>
-                <div class="detail-financial-summary" style="padding: 8px 10px; background: var(--bg-elevated); border: 1px dashed var(--border); border-radius: 8px; font-size: 12.5px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
-                    <span>Total Investment: <strong class="detail-total-cost-val">$0.00</strong></span>
-                    <span><span class="detail-profit-label">Est. Net Profit</span>: <strong class="detail-net-profit-val" style="color: var(--success);">+$0.00</strong> <span class="detail-margin-val" style="color: var(--text-muted);">(0%)</span></span>
-                </div>
-                <div style="display: flex; justify-content: flex-end; align-items: center; gap: 10px;">
-                    <span class="detail-save-cost-status" style="font-size: 12px;"></span>
-                    <button type="button" class="btn btn--sm btn--primary detail-save-cost-btn">Save Changes</button>
-                </div>
-            </div>
-        `;
+        if (listing.description) {
+            const descWrap = dashEl("div", { style: "margin-bottom: 14px;" });
+            descWrap.appendChild(dashEl("span", {
+                className: "modal-detail-label",
+                style: "display:block;margin-bottom:6px;",
+                text: "Description",
+            }));
+            descWrap.appendChild(dashEl("div", {
+                className: "modal-description",
+                text: String(listing.description).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+            }));
+            modalBody.appendChild(descWrap);
+        }
+
+        const econEl = buildSaleEconomicsEl(listing);
+        if (econEl) modalBody.appendChild(econEl);
+
+        // Costs, Parts & Profit Breakdown
+        const costsSection = dashEl("div", { className: "modal-costs-section econ-card" });
+        const costsHead = dashEl("div", { className: "econ-card__head" });
+        costsHead.appendChild(dashEl("span", {
+            className: "econ-card__title",
+            text: `Costs, Postage & Parts (${listing.currency || "CAD"})`,
+        }));
+        costsHead.appendChild(dashEl("span", { style: "font-size: 11.5px; color: var(--text-muted);", text: "All platforms" }));
+        costsSection.appendChild(costsHead);
+
+        const costRow = dashEl("div", { className: "form-row form-row--3", style: "margin-bottom: 12px;" });
+        const buildMoneyField = (labelText, inputClass, valStr, titleText) => {
+            const grp = dashEl("div", { className: "form-group", style: "margin-bottom: 0;" });
+            grp.appendChild(dashEl("label", {
+                style: "font-size: 12px; font-weight: 600; display: block; margin-bottom: 4px;",
+                text: labelText,
+            }));
+            const inpAttrs = { type: "number", step: "0.01", min: "0" };
+            if (titleText) inpAttrs.title = titleText;
+            const inp = dashEl("input", { className: `${inputClass} form-input`, attrs: inpAttrs });
+            inp.value = valStr;
+            grp.appendChild(inp);
+            return grp;
+        };
+
+        const boughtGrp = buildMoneyField(
+            "Bought For / Cost",
+            "detail-purchase-price-input",
+            (listing.purchase_price !== undefined ? listing.purchase_price : 0).toFixed(2)
+        );
+        const freeLabel = dashEl("label", {
+            className: "cost-free-toggle",
+            attrs: { title: "Records a deliberate $0 cost, so this listing stops counting as 'cost missing'" },
+        });
+        const freeCb = dashEl("input", { className: "detail-cost-free-cb", attrs: { type: "checkbox" } });
+        freeCb.checked = Boolean(listing.cost_is_free);
+        freeLabel.appendChild(freeCb);
+        freeLabel.appendChild(dashEl("span", { text: "Got it free" }));
+        boughtGrp.appendChild(freeLabel);
+        costRow.appendChild(boughtGrp);
+
+        costRow.appendChild(buildMoneyField(
+            "Selling / Sold Price",
+            "detail-selling-price-input",
+            ((listing.price_cents || 0) / 100).toFixed(2)
+        ));
+        costRow.appendChild(buildMoneyField(
+            "Postage You Paid",
+            "detail-shipping-cost-input",
+            ((listing.shipping_cost_cents || 0) / 100).toFixed(2),
+            "What you paid to ship it (label + carrier adjustments)."
+        ));
+        costsSection.appendChild(costRow);
+
+        const partsWrap = dashEl("div", { style: "margin-bottom: 10px;" });
+        const partsHead = dashEl("div", {
+            style: "display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;",
+        });
+        partsHead.appendChild(dashEl("label", { style: "font-size: 12px; font-weight: 600; margin: 0;", text: "Parts & Repairs Added" }));
+        partsHead.appendChild(dashEl("button", {
+            className: "btn btn--sm btn--outline detail-add-part-btn",
+            attrs: { type: "button" },
+            text: "+ Add Part",
+        }));
+        partsWrap.appendChild(partsHead);
+        partsWrap.appendChild(dashEl("div", {
+            className: "detail-parts-list",
+            style: "display: flex; flex-direction: column; gap: 6px;",
+        }));
+        costsSection.appendChild(partsWrap);
+
+        const summaryDiv = dashEl("div", {
+            className: "detail-financial-summary",
+            style: "padding: 8px 10px; background: var(--bg-elevated); border: 1px dashed var(--border); border-radius: 8px; font-size: 12.5px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;",
+        });
+        const invSpan = dashEl("span");
+        invSpan.appendChild(document.createTextNode("Total Investment: "));
+        invSpan.appendChild(dashEl("strong", { className: "detail-total-cost-val", text: "$0.00" }));
+        const profSpan = dashEl("span");
+        profSpan.appendChild(dashEl("span", { className: "detail-profit-label", text: "Est. Net Profit" }));
+        profSpan.appendChild(document.createTextNode(": "));
+        profSpan.appendChild(dashEl("strong", {
+            className: "detail-net-profit-val",
+            style: "color: var(--success);",
+            text: "+$0.00",
+        }));
+        profSpan.appendChild(document.createTextNode(" "));
+        profSpan.appendChild(dashEl("span", {
+            className: "detail-margin-val",
+            style: "color: var(--text-muted);",
+            text: "(0%)",
+        }));
+        summaryDiv.appendChild(invSpan);
+        summaryDiv.appendChild(profSpan);
+        costsSection.appendChild(summaryDiv);
+
+        const saveRow = dashEl("div", { style: "display: flex; justify-content: flex-end; align-items: center; gap: 10px;" });
+        saveRow.appendChild(dashEl("span", { className: "detail-save-cost-status", style: "font-size: 12px;" }));
+        saveRow.appendChild(dashEl("button", {
+            className: "btn btn--sm btn--primary detail-save-cost-btn",
+            attrs: { type: "button" },
+            text: "Save Changes",
+        }));
+        costsSection.appendChild(saveRow);
+        modalBody.appendChild(costsSection);
 
         // Wire Sale Economics Waterfall Editor (if present)
         const econEditToggle = modalBody.querySelector(".detail-econ-edit-toggle");
@@ -988,11 +1126,27 @@ document.addEventListener("DOMContentLoaded", () => {
             const row = document.createElement("div");
             row.className = "detail-part-row";
             row.style.cssText = "display: flex; gap: 6px; align-items: center;";
-            row.innerHTML = `
-                <input type="text" class="detail-part-desc" placeholder="Part description (e.g. New power supply)" value="${escapeHtml(desc)}" style="flex: 2; padding: 5px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-card); color: var(--text);" required>
-                <input type="number" step="0.01" min="0" class="detail-part-cost" placeholder="0.00" value="${cost !== '' ? cost : ''}" style="flex: 1; padding: 5px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-card); color: var(--text);" required>
-                <button type="button" class="btn btn--sm btn--danger detail-remove-part-btn" style="padding: 3px 7px; font-size: 12px;">&times;</button>
-            `;
+            const descInput = dashEl("input", {
+                className: "detail-part-desc",
+                style: "flex: 2; padding: 5px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-card); color: var(--text);",
+                attrs: { type: "text", placeholder: "Part description (e.g. New power supply)", required: "" },
+            });
+            descInput.value = desc;
+            const costInput = dashEl("input", {
+                className: "detail-part-cost",
+                style: "flex: 1; padding: 5px 8px; font-size: 12px; border: 1px solid var(--border); border-radius: 4px; background: var(--bg-card); color: var(--text);",
+                attrs: { type: "number", step: "0.01", min: "0", placeholder: "0.00", required: "" },
+            });
+            costInput.value = cost !== "" ? cost : "";
+            const removeBtn = dashEl("button", {
+                className: "btn btn--sm btn--danger detail-remove-part-btn",
+                style: "padding: 3px 7px; font-size: 12px;",
+                attrs: { type: "button" },
+                text: "×",
+            });
+            row.appendChild(descInput);
+            row.appendChild(costInput);
+            row.appendChild(removeBtn);
             partsContainer.appendChild(row);
         }
 
@@ -1130,10 +1284,7 @@ document.addEventListener("DOMContentLoaded", () => {
                         // card behind it is the confirmation.
                         const card = document.querySelector(`.listing-card[data-id="${listing.id}"]`);
                         if (card) {
-                            const newCardHtml = renderCard(listing);
-                            const tmp = document.createElement("div");
-                            tmp.innerHTML = newCardHtml;
-                            const newCardEl = tmp.firstElementChild;
+                            const newCardEl = buildCardElement(listing);
                             card.replaceWith(newCardEl);
                             newCardEl.addEventListener("click", () => openListingModal(listing));
                         }
@@ -1159,7 +1310,18 @@ document.addEventListener("DOMContentLoaded", () => {
         const deleteBtn = document.getElementById("modal-delete-btn");
 
         if (teamSelect) {
-            teamSelect.innerHTML = teamOptions;
+            teamSelect.textContent = "";
+            const sharedOpt = document.createElement("option");
+            sharedOpt.value = "";
+            sharedOpt.textContent = "Shared (No team)";
+            teamSelect.appendChild(sharedOpt);
+            loadedTeams.forEach(t => {
+                const opt = document.createElement("option");
+                opt.value = String(t.id);
+                opt.textContent = t.name;
+                if (listing.team_id === t.id) opt.selected = true;
+                teamSelect.appendChild(opt);
+            });
         }
         if (statusSpan) {
             statusSpan.textContent = "";
@@ -2464,6 +2626,466 @@ function hasPlatform(listing, p) {
     return (listing.platform || '').toLowerCase() === p.toLowerCase();
 }
 
+function dashEl(tag, opts, ...children) {
+    const node = document.createElement(tag);
+    if (opts) {
+        if (opts.className) node.className = opts.className;
+        if (opts.style) node.style.cssText = opts.style;
+        if (opts.text !== undefined && opts.text !== null) node.textContent = String(opts.text);
+        if (opts.attrs) {
+            Object.keys(opts.attrs).forEach(k => node.setAttribute(k, String(opts.attrs[k])));
+        }
+        if (opts.dataset) {
+            Object.keys(opts.dataset).forEach(k => { node.dataset[k] = String(opts.dataset[k]); });
+        }
+    }
+    children.forEach(child => {
+        if (child === null || child === undefined || child === false) return;
+        node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+    });
+    return node;
+}
+
+const PLATFORM_ICON_SPECS = {
+    ebay: ["eBay", "#e53238"],
+    etsy: ["Etsy", "#F56400"],
+    poshmark: ["Poshmark", "#8E1A34"],
+    amazon: ["Amazon", "#FF9900"],
+    local: ["Local", "#10b981"],
+    facebook: ["FB Market", "#1877F2"],
+    craigslist: ["Craigslist", "#795548"],
+};
+
+function appendPlatformBadgeNodes(container, platforms, fallback) {
+    const list = (Array.isArray(platforms) && platforms.length > 0) ? platforms : (fallback ? [fallback] : ["local"]);
+    list.forEach(p => {
+        const spec = PLATFORM_ICON_SPECS[(p || "").toLowerCase()];
+        if (spec) {
+            container.appendChild(dashEl("span", {
+                className: "platform-icon",
+                style: `color:${spec[1]};font-weight:bold`,
+                text: spec[0],
+            }));
+        } else {
+            container.appendChild(dashEl("span", { className: "platform-icon", text: p || "" }));
+        }
+    });
+}
+
+function buildEngagementMetricNodes(listing) {
+    const p = (listing.platform || "").toLowerCase();
+    const makeItem = (label, value) => dashEl(
+        "div",
+        { className: "modal-detail-item" },
+        dashEl("span", { className: "modal-detail-label", text: label }),
+        dashEl("span", { className: "modal-detail-value", text: String(value ?? 0) })
+    );
+    if (p === "etsy") {
+        return [makeItem("Views", listing.views_count), makeItem("Favorites", listing.favorites_count)];
+    }
+    if (p === "ebay") {
+        return [makeItem("Watchers", listing.watchers_count)];
+    }
+    return [makeItem("Views", listing.views_count)];
+}
+
+function buildSaleEconomicsEl(listing) {
+    const payout = listing.net_payout_cents || 0;
+    if (!payout && !listing.is_sold) return null;
+    const money = (cents) => `$${((cents || 0) / 100).toFixed(2)}`;
+    const priceCents = listing.price_cents || 0;
+    const origCents = listing.original_price_cents || 0;
+    const discountCents = listing.discount_cents || 0;
+    const fees = listing.fees_cents || 0;
+    const adFees = listing.ad_fees_cents || 0;
+    const charged = listing.shipping_charged_cents || 0;
+    const cogs = (listing.purchase_price_cents || 0) + (listing.parts_cost_cents || 0);
+    const postage = listing.shipping_cost_cents || 0;
+    const refund = listing.refund_cents || 0;
+    const revenue = payout || priceCents;
+    const profit = revenue - cogs - postage - adFees - refund;
+    const margin = priceCents > 0 ? Math.round((profit / priceCents) * 1000) / 10 : 0;
+    const color = profit >= 0 ? "var(--success)" : "var(--danger)";
+    const discPct = origCents > 0 && discountCents > 0
+        ? Math.round((discountCents / origCents) * 100) : 0;
+    const postagePending = !postage && (listing.platform === "ebay" || charged > 0) && listing.is_sold;
+
+    const card = dashEl("div", { className: "econ-card detail-sale-economics" });
+    const head = dashEl("div", { className: "econ-card__head" });
+    const title = dashEl("span", { className: "econ-card__title" }, "Sale Economics Breakdown");
+    if (listing.economics_manual_override) {
+        title.appendChild(document.createTextNode(" "));
+        title.appendChild(dashEl("span", { className: "econ-badge--manual", text: "Manual Override" }));
+    }
+    head.appendChild(title);
+    head.appendChild(dashEl("button", {
+        className: "btn btn--sm btn--outline detail-econ-edit-toggle",
+        attrs: { type: "button" },
+        text: "Edit Sale Numbers",
+    }));
+    card.appendChild(head);
+
+    const wf = dashEl("div", { className: "econ-waterfall" });
+    const addRow = (mod, label, value, valueStyle) => {
+        const cls = mod ? `econ-row ${mod}` : "econ-row";
+        wf.appendChild(dashEl(
+            "div",
+            { className: cls },
+            dashEl("span", { text: label }),
+            dashEl("strong", { style: valueStyle || "", text: value })
+        ));
+    };
+    if (origCents > 0 && discountCents > 0) {
+        addRow("econ-row--sub", "Original List Price", money(origCents));
+        addRow("econ-row--disc", `Discount / Offer Applied${discPct ? ` (${discPct}% off)` : ""}`, `−${money(discountCents)}`);
+    }
+    addRow("", "Actual Sale Price", money(priceCents));
+    if (charged > 0) addRow("econ-row--sub", "+ Buyer Shipping Paid", `+${money(charged)}`);
+    if (fees > 0) addRow("econ-row--neg", "− Marketplace Fees", `−${money(fees)}`);
+    if (payout > 0) addRow("", "= Net Marketplace Payout", money(payout));
+    if (adFees > 0) addRow("econ-row--neg", "− Promoted Listing / Ad Fees", `−${money(adFees)}`);
+    if (postage > 0) {
+        addRow("econ-row--neg", "− Postage / Label Paid", `−${money(postage)}`);
+    } else if (postagePending) {
+        addRow("econ-row--disc", "− Postage / Label Paid", "Pending from eBay · postpaid");
+    }
+    if (cogs > 0) addRow("econ-row--neg", "− Cost of Goods & Parts", `−${money(cogs)}`);
+    if (refund > 0) addRow("econ-row--neg", "− Refund Issued", `−${money(refund)}`);
+    addRow(
+        "econ-row--total",
+        `${profit >= 0 ? "True Net Profit" : "True Net Loss"} (${margin}%)`,
+        `${profit >= 0 ? "+" : "−"}${money(Math.abs(profit))}`,
+        `color:${color}`
+    );
+    card.appendChild(wf);
+
+    const panel = dashEl("div", { className: "econ-edit-panel", attrs: { hidden: "" } });
+    const grid = dashEl("div", { className: "econ-edit-grid" });
+    [
+        ["Discount ($)", "econ-input-discount", discountCents],
+        ["Marketplace Fees ($)", "econ-input-fees", fees],
+        ["Ad / Promoted Fees ($)", "econ-input-ad-fees", adFees],
+        ["Buyer Shipping ($)", "econ-input-ship-charged", charged],
+        ["Seller Postage Paid ($)", "econ-input-ship-cost", postage],
+        ["Net Payout ($)", "econ-input-payout", payout],
+        ["Refund Issued ($)", "econ-input-refund", refund],
+    ].forEach(([label, cls, cents]) => {
+        const inp = dashEl("input", { className: cls, attrs: { type: "number", step: "0.01", min: "0" } });
+        inp.value = (cents / 100).toFixed(2);
+        grid.appendChild(dashEl("div", { className: "econ-field" }, dashEl("label", { text: label }), inp));
+    });
+    panel.appendChild(grid);
+
+    const actions = dashEl("div", { className: "modal-action-group", style: "justify-content: flex-end;" });
+    if (listing.economics_manual_override) {
+        actions.appendChild(dashEl("button", {
+            className: "btn btn--sm btn--outline detail-econ-reset-btn",
+            attrs: { type: "button" },
+            text: "Re-enable Auto Sync",
+        }));
+    }
+    actions.appendChild(dashEl("button", {
+        className: "btn btn--sm btn--primary detail-econ-save-btn",
+        attrs: { type: "button" },
+        text: "Save Sale Numbers",
+    }));
+    panel.appendChild(actions);
+    card.appendChild(panel);
+    return card;
+}
+
+function buildPlatformChipNodes(listing, checkboxClass, nameAttr) {
+    const options = [
+        ["ebay", "eBay", "#e53238"],
+        ["etsy", "Etsy", "#F56400"],
+        ["facebook", "FB Marketplace", "#1877F2"],
+        ["local", "Local / In-Person", "#10b981"],
+        ["poshmark", "Poshmark", "#8E1A34"],
+        ["amazon", "Amazon", "#FF9900"],
+        ["craigslist", "Craigslist / Kijiji", "#795548"],
+    ];
+    return options.map(([value, label, color]) => {
+        const attrs = { type: "checkbox" };
+        if (nameAttr) attrs.name = nameAttr;
+        const cb = dashEl("input", { className: checkboxClass, attrs });
+        cb.value = value;
+        cb.checked = hasPlatform(listing, value);
+        return dashEl(
+            "label",
+            { className: "platform-chip" },
+            cb,
+            dashEl("span", { className: "platform-chip-label", style: `color:${color}`, text: label }),
+            dashEl("span", { className: "platform-chip-check", text: "✓" })
+        );
+    });
+}
+
+function buildGroupSectionEl(listing) {
+    const summary = listing.group_summary;
+    if (!summary || !summary.members || summary.members.length < 2) return null;
+
+    const section = dashEl("div", {
+        className: "modal-group-section",
+        style: "margin-bottom: 14px; padding: 12px 14px; background: var(--bg); border: 1px solid var(--accent); border-radius: var(--radius);",
+    });
+    const header = dashEl("div", {
+        style: "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;",
+    });
+    header.appendChild(dashEl("h4", {
+        style: "margin:0;font-size:13.5px;font-weight:600;",
+        text: `🔗 Grouped Item · ${summary.members.length} channels`,
+    }));
+    header.appendChild(dashEl("span", {
+        style: "font-size:11.5px;color:var(--text-muted);",
+        text: `One unit, listed ${summary.members.length} places`,
+    }));
+    section.appendChild(header);
+
+    if (summary.needs_delist) {
+        section.appendChild(dashEl("div", {
+            className: "card-delist-alert",
+            style: "margin-bottom: 8px;",
+            text: `Sold on ${(summary.sold_platforms || []).join(", ")} — delist from ${(summary.active_platforms || []).join(", ")}`,
+        }));
+    }
+
+    summary.members.forEach(m => {
+        const row = dashEl("div", { className: "group-member-row" });
+        appendPlatformBadgeNodes(row, [m.platform], m.platform);
+        row.appendChild(dashEl("span", { className: "group-member-title", text: m.title || "Untitled" }));
+        const sold = m.is_sold || m.status === "sold";
+        row.appendChild(dashEl("span", {
+            className: `card-status ${sold ? "card-status--sold" : "card-status--active"}`,
+            text: sold ? "Sold" : "Active",
+        }));
+        row.appendChild(dashEl("button", {
+            className: "btn btn--sm btn--outline group-ungroup-btn",
+            attrs: { type: "button" },
+            dataset: { id: m.id },
+            text: "Ungroup",
+        }));
+        section.appendChild(row);
+    });
+
+    section.appendChild(dashEl("div", {
+        style: "font-size:11.5px;color:var(--text-muted);margin-top:8px;",
+        text: `Shared qty: ${summary.available_quantity ?? 1} · Shared cost: $${((summary.total_cost_cents || 0) / 100).toFixed(2)} CAD`,
+    }));
+    return section;
+}
+
+function buildCardElement(listing) {
+    const groupMembers = listing.group_member_list || [];
+    const isGroup = groupMembers.length > 1;
+    const isSold = Boolean(listing.is_sold) || listing.status === "sold";
+    const platformList = isGroup
+        ? [...new Set(groupMembers.map(m => m.platform))]
+        : listing.platforms;
+    const price = listing.price_raw || `$${((listing.price_cents || 0) / 100).toFixed(2)} CAD`;
+    const image = listing.image_url || "/static/img/placeholder.svg";
+    const safeImage = isSafeUrl(image) ? image : "/static/img/placeholder.svg";
+    const isFree = !!listing.cost_is_free;
+    const missingCost = listing.missing_cost !== undefined
+        ? !!listing.missing_cost
+        : (!((listing.purchase_price_cents || 0) > 0) && !isFree);
+    const hasCost = (listing.total_cost_cents || 0) > 0;
+    const totalCostText = `$${(listing.total_cost || 0).toFixed(2)} CAD`;
+    const estFees = listing.est_fees_cents || 0;
+    const estNet = (((listing.price_cents || 0) - (listing.total_cost_cents || 0) - estFees) / 100);
+    const netProfit = listing.net_profit !== undefined && !estFees ? listing.net_profit : estNet;
+    const profitSign = netProfit > 0 ? "+" : (netProfit < 0 ? "−" : "");
+    const profitColor = netProfit >= 0 ? "var(--success)" : "var(--danger)";
+    const payout = listing.net_payout_cents || 0;
+    const hasPayout = payout > 0;
+    const actualProfit = listing.actual_profit !== undefined
+        ? listing.actual_profit
+        : ((payout || listing.price_cents || 0) - (listing.total_cost_cents || 0) - (listing.shipping_cost_cents || 0)) / 100;
+    const costsOnSale = (listing.total_cost_cents || 0) + (listing.shipping_cost_cents || 0) + (listing.ad_fees_cents || 0) + (listing.refund_cents || 0);
+
+    const freeOn = [];
+    const chargedOn = [];
+    const considerShipping = (item) => {
+        if (!item || !item.platform) return;
+        if (item.free_shipping === true) freeOn.push(item.platform);
+        else if (item.free_shipping === false) chargedOn.push(item.platform);
+    };
+    if (isGroup) groupMembers.forEach(considerShipping);
+    considerShipping(listing);
+    const freePlatforms = [...new Set(freeOn)];
+    const chargedPlatforms = [...new Set(chargedOn)];
+
+    const card = dashEl("div", {
+        className: `listing-card${isSold ? " listing-card--sold" : ""}${missingCost ? " listing-card--missing-cost" : ""}${isGroup ? " listing-card--group" : ""}`,
+        dataset: { id: listing.id, platform: listing.platform || "" },
+    });
+    card.appendChild(dashEl("span", { className: "card-select-check", text: "✓" }));
+
+    const badgeDiv = dashEl("div", {
+        className: "card-platform-badge",
+        style: "display:flex;gap:4px;flex-wrap:wrap;max-width:85%;",
+    });
+    appendPlatformBadgeNodes(badgeDiv, platformList, listing.platform);
+    card.appendChild(badgeDiv);
+
+    const imgWrap = dashEl("div", { className: "card-image" });
+    imgWrap.appendChild(dashEl("img", {
+        attrs: { src: safeImage, alt: listing.title || "Listing", loading: "lazy", draggable: "false" },
+    }));
+    card.appendChild(imgWrap);
+
+    const body = dashEl("div", { className: "card-body" });
+    body.appendChild(dashEl("h3", { className: "card-title", text: listing.title || "Untitled" }));
+
+    const priceEl = dashEl("p", { className: "card-price" });
+    if (listing.discount_cents > 0 && listing.original_price_cents > listing.price_cents) {
+        priceEl.appendChild(dashEl("span", {
+            className: "price-orig-strike",
+            text: `$${(listing.original_price_cents / 100).toFixed(2)}`,
+        }));
+    }
+    priceEl.appendChild(document.createTextNode(price));
+    if (listing.discount_cents > 0 && listing.original_price_cents > 0) {
+        priceEl.appendChild(document.createTextNode(" "));
+        priceEl.appendChild(dashEl("span", {
+            className: "badge-discount",
+            text: `−${Math.round((listing.discount_cents / listing.original_price_cents) * 100)}%`,
+        }));
+    }
+    body.appendChild(priceEl);
+
+    const groupSummary = listing.group_summary;
+    if (groupSummary && groupSummary.needs_delist) {
+        body.appendChild(dashEl("div", {
+            className: "card-delist-alert",
+            attrs: { title: "This item sold on one channel but is still listed elsewhere." },
+            text: `Sold on ${(groupSummary.sold_platforms || []).join(", ")} — delist from ${(groupSummary.active_platforms || []).join(", ")}`,
+        }));
+    }
+
+    if (missingCost) {
+        body.appendChild(dashEl("div", {
+            className: "card-cost-missing",
+            attrs: { title: "No purchase price recorded for this listing" },
+            text: "No COGS recorded — profit unknown",
+        }));
+    } else {
+        const costLine = dashEl("div", { className: "card-cost-line" });
+        if (listing.status === "written_off") {
+            const span = dashEl("span", null, "Written off · ");
+            span.appendChild(dashEl("span", {
+                style: "color: var(--danger); font-weight: 500;",
+                text: `Loss: −$${(listing.total_cost || 0).toFixed(2)} CAD`,
+            }));
+            costLine.appendChild(span);
+        } else if (hasPayout) {
+            costLine.appendChild(dashEl(
+                "div",
+                { className: "card-cost-working" },
+                dashEl("span", {
+                    attrs: { title: "What the marketplace paid out, after its fee" },
+                    text: `Payout $${(payout / 100).toFixed(2)}`,
+                }),
+                " · ",
+                dashEl("span", {
+                    attrs: { title: "Cost of goods plus the postage you paid" },
+                    text: `Costs $${(costsOnSale / 100).toFixed(2)}`,
+                })
+            ));
+            costLine.appendChild(dashEl("div", {
+                className: "card-actual-profit",
+                style: `color: ${actualProfit >= 0 ? "var(--success)" : "var(--danger)"};`,
+                attrs: { title: "Payout less all costs" },
+                text: `${actualProfit >= 0 ? "Profit +" : "Loss −"}$${Math.abs(actualProfit).toFixed(2)} CAD`,
+            }));
+        } else {
+            const working = dashEl("div", { className: "card-cost-working" });
+            working.appendChild(dashEl("span", { text: isFree && !hasCost ? "Free" : `Cost: ${totalCostText}` }));
+            if (estFees) {
+                working.appendChild(document.createTextNode(" · "));
+                const feeBasis = listing.est_fee_basis === "category"
+                    ? "Estimated from the fees this category has actually cost you"
+                    : "Estimated from the fees this platform has actually cost you";
+                working.appendChild(dashEl("span", {
+                    className: "card-est-fee",
+                    attrs: { title: `${feeBasis} — ${((listing.est_fee_rate || 0) * 100).toFixed(1)}% of the listed price` },
+                    text: `Est. fees −$${(estFees / 100).toFixed(2)}`,
+                }));
+            }
+            costLine.appendChild(working);
+            costLine.appendChild(dashEl("div", {
+                className: "card-actual-profit",
+                style: `color: ${profitColor};`,
+                attrs: { title: "Listed price less costs and the estimated platform fee" },
+                text: `Est. net: ${profitSign}$${Math.abs(netProfit).toFixed(2)} CAD`,
+            }));
+        }
+        body.appendChild(costLine);
+    }
+
+    const flags = dashEl("div", { className: "card-flags" });
+    const statusKey = listing.status || "unknown";
+    flags.appendChild(dashEl("span", {
+        className: `card-status card-status--${statusKey}`,
+        text: statusKey === "written_off" ? "Written Off" : statusKey,
+    }));
+    if (freePlatforms.length) {
+        const scope = isGroup && chargedPlatforms.length
+            ? `Free shipping on ${freePlatforms.join(", ")} — ${chargedPlatforms.join(", ")} charges postage`
+            : "This listing advertises free shipping: you absorb the postage";
+        flags.appendChild(dashEl("span", {
+            className: "card-chip card-chip--freeship",
+            attrs: { title: scope },
+            text: `Free shipping${isGroup && chargedPlatforms.length ? ` · ${freePlatforms.join(", ")}` : ""}`,
+        }));
+    }
+    if (isGroup) {
+        flags.appendChild(dashEl("span", {
+            className: "card-status card-status--group",
+            attrs: { title: `Same item on ${groupMembers.length} channels` },
+            text: `Group · ${groupMembers.length}`,
+        }));
+    }
+    if (missingCost) {
+        flags.appendChild(dashEl("span", {
+            className: "card-status card-status--missing-cost",
+            attrs: { title: "No purchase price recorded" },
+            text: "No Cost",
+        }));
+    }
+    body.appendChild(flags);
+
+    const plat = (listing.platform || "").toLowerCase();
+    if (plat === "ebay" || plat === "etsy") {
+        const metricsDiv = dashEl("div", { className: "card-metrics" });
+        const addChip = (label, value) => {
+            metricsDiv.appendChild(dashEl(
+                "span",
+                { className: "card-metric" },
+                dashEl("span", { className: "card-metric-label", text: label }),
+                dashEl("span", { className: "card-metric-value", text: String(value ?? 0) })
+            ));
+        };
+        if (plat === "ebay") {
+            addChip("Views", listing.views_count);
+            addChip("Watchers", listing.watchers_count);
+        } else {
+            addChip("Views", listing.views_count);
+            addChip("Favorites", listing.favorites_count);
+        }
+        body.appendChild(metricsDiv);
+    }
+
+    if (listing.team_name) {
+        body.appendChild(dashEl(
+            "div",
+            { className: "card-footer" },
+            dashEl("span", { className: "card-team", attrs: { title: "Team" }, text: listing.team_name })
+        ));
+    }
+    card.appendChild(body);
+    return card;
+}
+
 function renderPlatformBadges(platforms, fallback) {
     const list = (Array.isArray(platforms) && platforms.length > 0) ? platforms : (fallback ? [fallback] : []);
     if (list.length === 0) return getPlatformIcon("local");
@@ -2858,67 +3480,110 @@ function renderTable(listings) {
     const sortKey = state.sort;
     const sortOrder = state.order;
 
-    const head = columns.map(column => {
+    headEl.textContent = "";
+    const headRow = dashEl("tr");
+    columns.forEach(column => {
         if (!column.sortable) {
-            return `<th class="${column.key === "thumb" ? "col-thumb" : ""}">${
-                escapeHtml(column.label)}</th>`;
+            headRow.appendChild(dashEl("th", {
+                className: column.key === "thumb" ? "col-thumb" : "",
+                text: column.label,
+            }));
+            return;
         }
         const active = column.sort === sortKey;
-        // aria-sort is what a screen reader reads; the arrow is for everyone else.
         const aria = active ? (sortOrder === "asc" ? "ascending" : "descending") : "none";
         const arrow = active ? (sortOrder === "asc" ? " ↑" : " ↓") : "";
-        return `<th class="sortable${active ? " sorted" : ""}" data-sort="${column.sort}"
-                    aria-sort="${aria}" tabindex="0" role="button"
-                    title="Sort by ${escapeHtml(column.label)}">
-                    ${escapeHtml(column.label)}<span class="sort-arrow">${arrow}</span>
-                </th>`;
-    }).join("");
+        const th = dashEl(
+            "th",
+            {
+                className: `sortable${active ? " sorted" : ""}`,
+                dataset: { sort: column.sort },
+                attrs: {
+                    "aria-sort": aria,
+                    tabindex: "0",
+                    role: "button",
+                    title: `Sort by ${column.label}`,
+                },
+            },
+            column.label,
+            dashEl("span", { className: "sort-arrow", text: arrow })
+        );
+        headRow.appendChild(th);
+    });
+    headEl.appendChild(headRow);
 
-    const rows = listings.map(listing => {
-        const cells = columns.map(column => {
+    bodyEl.textContent = "";
+    listings.forEach(listing => {
+        const tr = dashEl("tr", { dataset: { id: listing.id }, attrs: { tabindex: "0" } });
+        columns.forEach(column => {
             if (column.key === "thumb") {
-                const src = listing.image_url || "/static/img/placeholder.svg";
-                return `<td class="col-thumb"><img src="${escapeHtml(src)}" alt=""
-                            loading="lazy" draggable="false"
-                            onerror="this.src='/static/img/placeholder.svg'"></td>`;
+                const rawSrc = listing.image_url || "/static/img/placeholder.svg";
+                const src = isSafeUrl(rawSrc) ? rawSrc : "/static/img/placeholder.svg";
+                const img = dashEl("img", {
+                    attrs: { src, alt: "", loading: "lazy", draggable: "false" },
+                });
+                img.addEventListener("error", () => { img.src = "/static/img/placeholder.svg"; }, { once: true });
+                tr.appendChild(dashEl("td", { className: "col-thumb" }, img));
+                return;
             }
             const raw = tableCellValue(listing, column);
             if (column.date) {
-                return `<td class="num">${formatTableDate(raw)}</td>`;
+                tr.appendChild(dashEl("td", { className: "num", text: formatTableDate(raw) }));
+                return;
             }
             if (column.money || column.numeric) {
                 const n = Number(raw) || 0;
                 if (column.money) {
                     const sign = column.signed && n > 0 ? "+" : (n < 0 ? "−" : "");
-                    const color = column.signed
-                        ? ` style="color: ${n >= 0 ? "var(--success)" : "var(--danger)"}; font-weight: 600;"`
+                    const style = column.signed
+                        ? `color: ${n >= 0 ? "var(--success)" : "var(--danger)"}; font-weight: 600;`
                         : "";
-                    return `<td class="num"${color}>${sign}$${Math.abs(n).toFixed(2)}</td>`;
+                    tr.appendChild(dashEl("td", {
+                        className: "num",
+                        style,
+                        text: `${sign}$${Math.abs(n).toFixed(2)}`,
+                    }));
+                    return;
                 }
-                return `<td class="num">${n.toLocaleString()}</td>`;
+                tr.appendChild(dashEl("td", { className: "num", text: n.toLocaleString() }));
+                return;
             }
             if (column.key === "title") {
-                const group = listing.group_summary
-                    ? `<span class="table-group-mark" title="Part of a group — same item on several channels">⧉</span>`
-                    : "";
-                return `<td class="col-title">${group}${escapeHtml(listing.title || "Untitled")}</td>`;
+                const td = dashEl("td", { className: "col-title" });
+                if (listing.group_summary) {
+                    td.appendChild(dashEl("span", {
+                        className: "table-group-mark",
+                        attrs: { title: "Part of a group — same item on several channels" },
+                        text: "⧉",
+                    }));
+                }
+                td.appendChild(document.createTextNode(listing.title || "Untitled"));
+                tr.appendChild(td);
+                return;
             }
             if (column.key === "status") {
                 const status = listing.status || "unknown";
-                return `<td><span class="card-status card-status--${status}">${
-                    status === "written_off" ? "Written Off" : status}</span></td>`;
+                tr.appendChild(dashEl(
+                    "td",
+                    null,
+                    dashEl("span", {
+                        className: `card-status card-status--${status}`,
+                        text: status === "written_off" ? "Written Off" : status,
+                    })
+                ));
+                return;
             }
             if (column.key === "platform") {
-                return `<td>${renderPlatformBadges([listing.platform], listing.platform)}</td>`;
+                const td = dashEl("td");
+                appendPlatformBadgeNodes(td, [listing.platform], listing.platform);
+                tr.appendChild(td);
+                return;
             }
             const value = raw === null || raw === undefined || raw === "" ? "—" : raw;
-            return `<td>${escapeHtml(String(value))}</td>`;
-        }).join("");
-        return `<tr data-id="${listing.id}" tabindex="0">${cells}</tr>`;
-    }).join("");
-
-    headEl.innerHTML = `<tr>${head}</tr>`;
-    bodyEl.innerHTML = rows;
+            tr.appendChild(dashEl("td", { text: String(value) }));
+        });
+        bodyEl.appendChild(tr);
+    });
 
     if (noteEl) {
         const shown = columns.length;
