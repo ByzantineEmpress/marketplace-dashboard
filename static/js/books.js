@@ -808,6 +808,27 @@
             });
     }
 
+    function validateDraftUrl(rawUrl) {
+        var fallback = "/books/drafts";
+        if (typeof rawUrl !== "string") return fallback;
+        var trimmed = rawUrl.trim();
+        if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("/\\")) return fallback;
+        try {
+            var parsed = new URL(trimmed, window.location.origin);
+            if (
+                (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+                parsed.origin === window.location.origin &&
+                !parsed.username &&
+                !parsed.password
+            ) {
+                return parsed.pathname + parsed.search + parsed.hash;
+            }
+            return fallback;
+        } catch (_e) {
+            return fallback;
+        }
+    }
+
     function createDraft() {
         var btn = $("bp-create-btn");
         var result = $("bp-result");
@@ -833,7 +854,7 @@
                 // offers created through the Inventory API, so sending the seller
                 // there showed them a page without their new draft on it, which
                 // read as "nothing happened".
-                var safeCreatedDraftUrl = isSafeUrl(out.data.draft_url) ? out.data.draft_url : "/books/drafts";
+                var safeCreatedDraftUrl = validateDraftUrl(out.data.draft_url);
                 result.innerHTML =
                     "Draft created — offer <strong>" + escapeHtml(out.data.offer_id) +
                     "</strong> (status " + escapeHtml(out.data.status) + ").<br>" +
@@ -843,7 +864,9 @@
                     + "these, so they are kept on the drafts page instead.</span>";
                 // It opens too, so the draft is not left to be hunted for. The
                 // List a Book tab stays where it is, ready for the next book.
-                window.open(safeCreatedDraftUrl, "_blank", "noopener");
+                if (safeCreatedDraftUrl.startsWith("/") && !safeCreatedDraftUrl.startsWith("//")) {
+                    window.open(safeCreatedDraftUrl, "_blank", "noopener");
+                }
                 // Clearing here too: the next action after a draft is another book,
                 // and a form that keeps the last one is how the wrong ISBN ends up on
                 // the next listing.

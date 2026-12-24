@@ -9,6 +9,29 @@
    by CSP. Shared helpers (escapeHtml) come from app.js.
    ================================================================ */
 
+/* Exact allowlist of marketplace OAuth authorization hosts (src/adapters/*). */
+const ALLOWED_OAUTH_HOSTS = new Set([
+    "auth.ebay.com",
+    "www.etsy.com",
+    "sellercentral.amazon.com",
+    "poshmark.com",
+]);
+
+function parseSafeOAuthUrl(rawUrl) {
+    if (typeof rawUrl !== "string") return null;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return null;
+    try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol !== "https:") return null;
+        if (parsed.username || parsed.password || parsed.port) return null;
+        if (!ALLOWED_OAUTH_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+        return parsed.href;
+    } catch (_e) {
+        return null;
+    }
+}
+
 async function startOAuth(platform) {
     const log = document.getElementById("sync-log");
     log.innerHTML = `<p>Redirecting to ${escapeHtml(platform)} for authorisation...</p>`;
@@ -22,7 +45,12 @@ async function startOAuth(platform) {
         const data = await resp.json();
 
         if (data.auth_url) {
-            window.location.href = data.auth_url;
+            const safeAuthUrl = parseSafeOAuthUrl(data.auth_url);
+            if (!safeAuthUrl) {
+                log.innerHTML = '<p class="flash flash--error">Error: Refusing redirect to untrusted authorization URL.</p>';
+                return;
+            }
+            window.location.href = safeAuthUrl;
         } else {
             log.innerHTML = `<p class="flash flash--error">Error: ${escapeHtml(data.error || "Unknown error")}</p>`;
         }
