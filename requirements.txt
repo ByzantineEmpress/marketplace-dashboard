@@ -1,24 +1,25 @@
 # Main web framework
-fastapi==0.115.0
+fastapi==0.163.2
+starlette==1.11.0
 uvicorn[standard]==0.30.0
 jinja2==3.1.6
 python-multipart==0.0.32
 
 # Database
 alembic==1.13.0
-sqlalchemy==2.0.35
+sqlalchemy==2.0.59
 
 # HTTP client for marketplace APIs
 httpx==0.27.0
 
 # Security
-cryptography==50.0.1
+cryptography==51.0.0
 # defusedxml hardens the XML parsing in src/adapters/ebay.py (the Sell Feed
 # report and the Trading API GetItem response). The stdlib parser expands
 # entities, so a hostile or corrupted response could be an XML bomb.
 defusedxml==0.7.1
 # bcrypt is retained for transparent verification of legacy $2b$ hashes;
-# all new passwords use Argon2id natively via cryptography 50.0.1.
+# all new passwords use Argon2id natively via cryptography 51.0.0.
 bcrypt==5.0.0
 
 # Environment variables
@@ -39,6 +40,6 @@ boto3==1.35.90
 # pytesseract is only a wrapper around the tesseract binary, which the Dockerfile
 # installs; OCR is the fallback for books old enough to carry no barcode, where
 # the ISBN is printed as text on the cover or the copyright page.
-Pillow==11.0.0
+Pillow==13.0.0
 zxing-cpp==3.1.1
 pytesseract==0.3.13
